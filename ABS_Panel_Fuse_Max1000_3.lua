@@ -3314,7 +3314,7 @@ local function buildPanel()
     bind(titleBar, "BackgroundColor3", "sidebar")
     card(titleBar, 0.35)
     corner(titleBar, 14)
-    createLabel(titleBar, "ABS Hub", UDim2.new(0, 16, 0, 0), UDim2.new(0, 80, 1, 0), 15, "text", true)
+    createLabel(titleBar, "Kawaii Hub", UDim2.new(0, 16, 0, 0), UDim2.new(0, 80, 1, 0), 15, "text", true)
     createLabel(titleBar, "Anime Brawlers Simulator  :3", UDim2.new(0, 98, 0, 0), UDim2.new(0, 280, 1, 0), 11, "dim")
     createButton(titleBar, "-", UDim2.new(1, -74, 0, 8), UDim2.fromOffset(28, 24), function()
         window.Visible = false
@@ -3376,7 +3376,7 @@ local function buildPanel()
     }, banner)
     corner(bannerImage, 10)
     UiRefs.banner = bannerImage
-    local bannerTitle = createLabel(banner, "ABS Hub", UDim2.new(0, 0, 0, 10), UDim2.new(1, 0, 0, 26), 18, "onAccent", true)
+    local bannerTitle = createLabel(banner, "Kawaii Hub", UDim2.new(0, 0, 0, 10), UDim2.new(1, 0, 0, 26), 18, "onAccent", true)
     bannerTitle.TextXAlignment = Enum.TextXAlignment.Center
     local bannerSub = createLabel(banner, "~ kawaii mode ~", UDim2.new(0, 0, 0, 36), UDim2.new(1, 0, 0, 18), 10, "onAccent")
     bannerSub.TextXAlignment = Enum.TextXAlignment.Center
