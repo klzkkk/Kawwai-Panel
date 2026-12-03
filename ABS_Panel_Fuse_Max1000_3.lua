@@ -1,4 +1,4 @@
--- ABS_Panel.lua  (v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
+-- ABS_Panel.lua  (v11.5: Settings are saved per Roblox account (UserId), with named profiles, an Auto-save switch, Revert, Reset defaults, settings codes and copy-from-account; v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
 -- Anime Brawlers Simulator, PlaceId 117337409758030
 -- Built from Place_117337409758030.rbxlx (client scripts + ReplicatedStorage only).
 -- Layout: left sidebar tabs (Farm / Star / Fuse / Settings), main options, right Quick panel
@@ -2565,6 +2565,9 @@ local Settings = { theme = "Sakura", visibility = 0.55, bgUrl = "", bgFile = "",
     antiAfk = true,           -- panel: Anti AFK on or off
     restoreSwitches = true,   -- panel: switch the saved Quick switches back on when the script is executed
     switches = {},            -- [feature] = true/false, what the user last chose for each Quick switch
+    autoSave = true,          -- panel: write every change to this account's file; off = only "Save now" and "Save as" write
+    profileSwitches = false,  -- panel: loading a profile also switches the Quick switches as that profile saved them
+    profiles = {},            -- [name] = { at = os.time(), data = bundle }: the named profiles of this account
 }
 -- The Quick switches that are remembered between runs (same names as the Features table).
 local QUICK_FEATURES = { Farm = true, Click = true, Trial = true, Equip = true, Fuse = true, Hatch = true }
@@ -2668,15 +2671,124 @@ local function ensureImageDir()
     end
 end
 
-local function saveSettings()
-    if not fileApiReady() then
-        return
+----------------------------------------------------------------------
+-- Saving: one file per Roblox account, so two accounts on one PC keep separate settings.
+--   ABSHub/accounts/<UserId>.json      this account's settings plus its named profiles
+--   ABSHub/accounts/<UserId>.json.bak  that file as it was before the first save of this session
+--   ABSHub/settings.json               (older versions) only read, once, by an account that has no file yet; never changed
+-- A "bundle" is what a profile holds: theme, background and banner links, Anti AFK, the Quick switch memory and every panel
+-- option listed in PERSISTED. Every bundle that comes from disk, from another account or from a pasted code goes through
+-- Profiles.read, which keeps only known keys with valid types and ranges.
+-- UNKNOWN until it runs: whether this executor's writefile accepts a second folder level (ABSHub/accounts/...).
+-- The status line under "Saving and profiles" reports a failed write.
+-- One table on purpose: the main chunk is close to Luau's limit of 200 local variables.
+----------------------------------------------------------------------
+local Profiles = {
+    Dir = IMAGE_DIR .. "/accounts",
+    MaxProfiles = 20,
+    MaxNameLength = 40,
+    MaxCodeLength = 60000,
+    MaxFileBytes = 2000000,
+    Refreshers = {},     -- re-run after a bundle is loaded: switch positions, slider values, text boxes, the profile list
+    BackedUp = false,    -- the .bak copy is made once per session, before the first write
+    Unsaved = false,
+    JustWrote = 0,       -- os.clock() of the last write (a click that writes and then calls saveSettings is not "unsaved")
+    Source = "defaults (no saved file yet)",
+    Boot = nil,          -- bundle as loaded at the start of this session ("Revert session")
+    Defaults = nil,      -- bundle of the script's own defaults ("Reset defaults")
+    afterLoad = nil,     -- assigned by buildPanel: repaints the theme, images and every row after a load
+}
+Status.Save = "not saved yet"
+
+function Profiles.id()
+    return tostring(math.floor(tonumber(LocalPlayer.UserId) or 0))
+end
+
+function Profiles.path(id)
+    return ("%s/%s.json"):format(Profiles.Dir, id or Profiles.id())
+end
+
+function Profiles.ensureDirs()
+    if type(isfolder) == "function" and type(makefolder) == "function" then
+        for _, dir in ipairs({ IMAGE_DIR, Profiles.Dir }) do
+            local ok, exists = pcall(isfolder, dir)
+            if ok and not exists then
+                pcall(makefolder, dir)
+            end
+        end
     end
-    ensureImageDir()
-    pcall(function()
-        Settings.config = snapshotConfig()
-        writefile(SETTINGS_PATH, HttpService:JSONEncode(Settings))
+end
+
+function Profiles.export()
+    local switches = {}
+    for name in pairs(QUICK_FEATURES) do
+        if type(Settings.switches[name]) == "boolean" then
+            switches[name] = Settings.switches[name]
+        end
+    end
+    return {
+        theme = Settings.theme,
+        visibility = Settings.visibility,
+        antiAfk = Settings.antiAfk,
+        restoreSwitches = Settings.restoreSwitches,
+        switches = switches,
+        bgUrl = Settings.bgUrl, bannerUrl = Settings.bannerUrl,
+        bgFile = Settings.bgFile, bannerFile = Settings.bannerFile,
+        config = snapshotConfig(),
+    }
+end
+
+-- Taken now, before any file is read, so it holds the script's own defaults.
+Profiles.Defaults = Profiles.export()
+
+function Profiles.serialize()
+    local out = Profiles.export()
+    out.version = 2
+    out.userId = LocalPlayer.UserId
+    out.name = LocalPlayer.Name
+    out.savedAt = os.time()
+    out.autoSave = Settings.autoSave
+    out.profileSwitches = Settings.profileSwitches
+    out.profiles = Settings.profiles
+    return out
+end
+
+function Profiles.write()
+    if not fileApiReady() then
+        setStatus("Save", "this executor has no file functions, nothing can be saved")
+        return false
+    end
+    Profiles.ensureDirs()
+    local path = Profiles.path()
+    if not Profiles.BackedUp then
+        pcall(function()
+            if isfile(path) then
+                writefile(path .. ".bak", readfile(path))
+            end
+        end)
+        Profiles.BackedUp = true
+    end
+    local ok, err = pcall(function()
+        writefile(path, HttpService:JSONEncode(Profiles.serialize()))
     end)
+    Profiles.JustWrote = os.clock()
+    if not ok then
+        setStatus("Save", "save failed: " .. tostring(err))
+        return false
+    end
+    Profiles.Unsaved = false
+    setStatus("Save", ("saved %s for @%s"):format(os.date("%H:%M:%S"), LocalPlayer.Name))
+    return true
+end
+
+-- Called after every panel change. With Auto-save off it only remembers that something is unsaved.
+local function saveSettings()
+    if Settings.autoSave then
+        Profiles.write()
+    elseif os.clock() - Profiles.JustWrote > 0.3 then
+        Profiles.Unsaved = true
+        setStatus("Save", "unsaved changes (Auto-save is off): press Save now")
+    end
 end
 
 -- Only a click on a Quick switch (or its Settings twin) changes what is remembered. A feature that stops by
@@ -2695,51 +2807,303 @@ local function safeImagePath(path)
         and not path:find("..", 1, true)
 end
 
-local function loadSettings()
-    if not fileApiReady() then
-        return
+function Profiles.readConfig(saved)
+    local out = {}
+    if type(saved) ~= "table" then
+        return out
     end
-    local ok, data = pcall(function()
-        if not isfile(SETTINGS_PATH) then
-            return nil
+    for section, fields in pairs(PERSISTED) do
+        local savedSection = saved[section]
+        if type(savedSection) == "table" then
+            local copy = {}
+            for key, kinds in pairs(fields) do
+                local value = savedSection[key]
+                if value ~= nil and acceptSavedValue(section, key, kinds, value) then
+                    copy[key] = value
+                end
+            end
+            out[section] = copy
         end
-        return HttpService:JSONDecode(readfile(SETTINGS_PATH))
-    end)
-    if not ok or type(data) ~= "table" then
-        return
     end
+    return out
+end
+
+-- Returns a clean bundle, or nil when data is not a table. Unknown keys and invalid values are dropped.
+function Profiles.read(data)
+    if type(data) ~= "table" then
+        return nil
+    end
+    local bundle = {}
     if type(data.theme) == "string" and presetByName(data.theme) then
-        Settings.theme = data.theme
+        bundle.theme = data.theme
     end
-    if type(data.visibility) == "number" then
-        Settings.visibility = math.clamp(data.visibility, 0.1, 0.9)
+    if type(data.visibility) == "number" and data.visibility == data.visibility then
+        bundle.visibility = math.clamp(data.visibility, 0.1, 0.9)
     end
-    if type(data.antiAfk) == "boolean" then
-        Settings.antiAfk = data.antiAfk
-    end
-    if type(data.restoreSwitches) == "boolean" then
-        Settings.restoreSwitches = data.restoreSwitches
+    for _, key in ipairs({ "antiAfk", "restoreSwitches" }) do
+        if type(data[key]) == "boolean" then
+            bundle[key] = data[key]
+        end
     end
     if type(data.switches) == "table" then
+        local switches = {}
         for name in pairs(QUICK_FEATURES) do
             if type(data.switches[name]) == "boolean" then
-                Settings.switches[name] = data.switches[name]
+                switches[name] = data.switches[name]
             end
         end
+        bundle.switches = switches
     end
     for _, key in ipairs({ "bgUrl", "bannerUrl" }) do
         if type(data[key]) == "string" and #data[key] < 2000 then
-            Settings[key] = data[key]
+            bundle[key] = data[key]
         end
     end
     for _, key in ipairs({ "bgFile", "bannerFile" }) do
-        if safeImagePath(data[key]) and #data[key] < 300 then
-            Settings[key] = data[key]
+        local path = data[key]
+        if path == "" or (safeImagePath(path) and #path < 300 and (path:match("%.png$") or path:match("%.jpg$"))) then
+            bundle[key] = path
         end
     end
     if type(data.config) == "table" then
-        applySavedConfig(data.config)
+        bundle.config = Profiles.readConfig(data.config)
     end
+    return bundle
+end
+
+function Profiles.readProfiles(raw)
+    local out = {}
+    if type(raw) ~= "table" then
+        return out
+    end
+    local count = 0
+    for name, entry in pairs(raw) do
+        if count >= Profiles.MaxProfiles then
+            break
+        end
+        if type(name) == "string" and #name >= 1 and #name <= Profiles.MaxNameLength and type(entry) == "table" then
+            local bundle = Profiles.read(entry.data)
+            if bundle then
+                out[name] = { at = math.floor(tonumber(entry.at) or 0), data = bundle }
+                count += 1
+            end
+        end
+    end
+    return out
+end
+
+function Profiles.readFile(path)
+    if not fileApiReady() then
+        return nil
+    end
+    local ok, data = pcall(function()
+        if not isfile(path) then
+            return nil
+        end
+        local text = readfile(path)
+        if type(text) ~= "string" or #text > Profiles.MaxFileBytes then
+            return nil
+        end
+        return HttpService:JSONDecode(text)
+    end)
+    if ok and type(data) == "table" then
+        return data
+    end
+    return nil
+end
+
+-- Puts a bundle into Settings and Config. switchMode: nil = ignore the Quick switch memory, "store" = remember it for the
+-- next execute, "live" = remember it and switch the running features on or off to match.
+function Profiles.apply(bundle, switchMode)
+    for _, key in ipairs({ "theme", "visibility", "antiAfk", "restoreSwitches", "bgUrl", "bannerUrl", "bgFile", "bannerFile" }) do
+        if bundle[key] ~= nil then
+            Settings[key] = bundle[key]
+        end
+    end
+    if bundle.config then
+        applySavedConfig(bundle.config)
+    end
+    if bundle.switches and switchMode then
+        for name in pairs(QUICK_FEATURES) do
+            local want = bundle.switches[name]
+            if type(want) == "boolean" then
+                Settings.switches[name] = want
+                if switchMode == "live" and Features[name] then
+                    if want and not Runner.Running[name] then
+                        startFeature(name)
+                    elseif not want and Runner.Running[name] then
+                        stopFeature(name)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Every persisted option back to the script default (nil included), so a profile that left an option unset really unsets it.
+function Profiles.resetConfig()
+    local defaults = Profiles.Defaults.config
+    for section, fields in pairs(PERSISTED) do
+        for key in pairs(fields) do
+            Config[section][key] = defaults[section] and defaults[section][key]
+        end
+    end
+end
+
+-- A load the user asked for (profile, code, other account, revert, defaults): replaces the options, refreshes the panel, saves.
+function Profiles.load(bundle, label)
+    if type(bundle) ~= "table" then
+        setStatus("Save", "nothing to load")
+        return false
+    end
+    local perfBefore = Config.Performance.Mode
+    Profiles.resetConfig()
+    Profiles.apply(bundle, Settings.profileSwitches and "live" or nil)
+    resetFarm()
+    if Config.Performance.Mode ~= perfBefore then
+        Perf.setMode(Config.Performance.Mode)
+    end
+    if Profiles.afterLoad then
+        local ok, err = pcall(Profiles.afterLoad)
+        if not ok then
+            warn("[ABS] could not refresh the panel after loading: " .. tostring(err))
+        end
+    end
+    setStatus("Save", "loaded " .. tostring(label))
+    saveSettings()
+    return true
+end
+
+function Profiles.names()
+    local names = {}
+    for name in pairs(Settings.profiles) do
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    return names
+end
+
+function Profiles.cleanName(text)
+    local cleaned = (tostring(text or ""):gsub("%c", " "))
+    cleaned = cleaned:match("^%s*(.-)%s*$")
+    if #cleaned < 1 or #cleaned > Profiles.MaxNameLength then
+        return nil
+    end
+    return cleaned
+end
+
+-- Returns the cleaned name, or nil plus a reason.
+function Profiles.saveAs(text)
+    local name = Profiles.cleanName(text)
+    if not name then
+        return nil, "type a profile name first (1 to 40 characters)"
+    end
+    local count = 0
+    for _ in pairs(Settings.profiles) do
+        count += 1
+    end
+    if Settings.profiles[name] == nil and count >= Profiles.MaxProfiles then
+        return nil, ("profile limit reached (%d): delete one first"):format(Profiles.MaxProfiles)
+    end
+    Settings.profiles[name] = { at = os.time(), data = Profiles.export() }
+    if Profiles.write() then
+        setStatus("Save", ("profile %q saved"):format(name))
+    end
+    return name
+end
+
+function Profiles.loadNamed(text)
+    local name = Profiles.cleanName(text)
+    local entry = name and Settings.profiles[name]
+    if not entry then
+        return false, "no saved profile with that name"
+    end
+    return Profiles.load(entry.data, ("profile %q"):format(name))
+end
+
+function Profiles.delete(name)
+    if Settings.profiles[name] == nil then
+        return
+    end
+    Settings.profiles[name] = nil
+    Profiles.write()
+    setStatus("Save", ("profile %q deleted"):format(name))
+end
+
+function Profiles.exportCode()
+    return HttpService:JSONEncode({ kind = "ABSHubSettings", version = 2, data = Profiles.export() })
+end
+
+function Profiles.importCode(text)
+    text = tostring(text or "")
+    if #text < 2 then
+        return false, "paste a settings code first"
+    end
+    if #text > Profiles.MaxCodeLength then
+        return false, "that code is too long"
+    end
+    local ok, decoded = pcall(HttpService.JSONDecode, HttpService, text)
+    if not ok or type(decoded) ~= "table" or decoded.kind ~= "ABSHubSettings" then
+        return false, "that is not a settings code from this hub"
+    end
+    local bundle = Profiles.read(decoded.data)
+    if not bundle then
+        return false, "that code holds no settings"
+    end
+    return Profiles.load(bundle, "a pasted code")
+end
+
+-- Loads another account's saved settings from this PC and copies its named profiles that do not exist here yet.
+function Profiles.importAccount(text)
+    local id = tostring(text or ""):match("^%s*(%-?%d+)%s*$")
+    if not id or #id > 20 then
+        return false, "type the numeric UserId of the other account"
+    end
+    if id == Profiles.id() then
+        return false, "that is this account"
+    end
+    local data = Profiles.readFile(Profiles.path(id))
+    local bundle = data and Profiles.read(data)
+    if not bundle then
+        return false, "no saved settings for that UserId on this PC"
+    end
+    local total, copied = 0, 0
+    for _ in pairs(Settings.profiles) do
+        total += 1
+    end
+    for name, entry in pairs(Profiles.readProfiles(data.profiles)) do
+        if Settings.profiles[name] == nil and total < Profiles.MaxProfiles then
+            Settings.profiles[name] = entry
+            total += 1
+            copied += 1
+        end
+    end
+    return Profiles.load(bundle, ("account %s (%d profiles copied)"):format(id, copied))
+end
+
+-- Startup: this account's file, else the old shared file (read only), else the defaults.
+local function loadSettings()
+    local data = Profiles.readFile(Profiles.path())
+    Profiles.Source = "this account's file"
+    if data == nil then
+        data = Profiles.readFile(SETTINGS_PATH)
+        Profiles.Source = data and "the old shared file (copied for this account)" or "defaults (no saved file yet)"
+    end
+    if data then
+        local bundle = Profiles.read(data)
+        if bundle then
+            Profiles.apply(bundle, "store")
+        end
+        if type(data.autoSave) == "boolean" then
+            Settings.autoSave = data.autoSave
+        end
+        if type(data.profileSwitches) == "boolean" then
+            Settings.profileSwitches = data.profileSwitches
+        end
+        Settings.profiles = Profiles.readProfiles(data.profiles)
+    end
+    Profiles.Boot = Profiles.export()
+    setStatus("Save", "loaded from " .. Profiles.Source)
 end
 
 -- Theme binding -------------------------------------------------------
@@ -3091,6 +3455,9 @@ local function createToggleRow(parent, order, title, subtitle, getValue, setValu
         saveSettings()
     end)
     switch.set(getValue())
+    Profiles.Refreshers[#Profiles.Refreshers + 1] = function()
+        switch.set(getValue())
+    end
     return switch
 end
 
@@ -3151,6 +3518,7 @@ local function createSliderRow(parent, order, title, min, max, step, getValue, s
         end
     end)
     render()
+    Profiles.Refreshers[#Profiles.Refreshers + 1] = render
     return { render = render }
 end
 
@@ -3220,7 +3588,9 @@ local function createList(parent, order, height, onSelect)
             local button = createButton(scroll, item.text, UDim2.new(), UDim2.new(1, -8, 0, 28), function()
                 list.select(item.key)
                 onSelect(item.key)
-                saveSettings()
+                if not list.noSave then
+                    saveSettings()
+                end
             end)
             button.LayoutOrder = index
             button.TextXAlignment = Enum.TextXAlignment.Left
@@ -3847,6 +4217,9 @@ local function buildPanel()
         createLabel(imageCard, title, UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
         local input = createInput(imageCard, "https://... .png / .jpg   or   rbxassetid://123", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 28))
         input.Text = Settings[slot .. "Url"]
+        Profiles.Refreshers[#Profiles.Refreshers + 1] = function()
+            input.Text = Settings[slot .. "Url"]
+        end
         createButton(imageCard, "Apply", UDim2.new(0, 12, 0, 64), UDim2.fromOffset(90, 26), function()
             setImage(slot, input.Text)
         end, true)
@@ -3871,6 +4244,144 @@ local function buildPanel()
     local imageStatus = createLabel(settingsTab, Status.Images, UDim2.new(), UDim2.new(1, -6, 0, 28), 11, "accent")
     imageStatus.LayoutOrder = settingsOrder()
     statusLabels.Images = imageStatus
+
+    createSection(settingsTab, settingsOrder(), "Saving and profiles")
+    do
+        local saveInfo = createRow(settingsTab, settingsOrder(), 84)
+        createLabel(saveInfo, ("Saving for @%s  (UserId %s)"):format(LocalPlayer.Name, Profiles.id()), UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
+        local pathLabel = createLabel(saveInfo, ("%s  |  loaded from: %s"):format(Profiles.path(), Profiles.Source), UDim2.new(0, 12, 0, 24), UDim2.new(1, -24, 0, 26), 10, "dim")
+        pathLabel.TextYAlignment = Enum.TextYAlignment.Top
+        local saveStatus = createLabel(saveInfo, Status.Save, UDim2.new(0, 12, 0, 52), UDim2.new(1, -24, 0, 28), 11, "accent")
+        saveStatus.TextYAlignment = Enum.TextYAlignment.Top
+        statusLabels.Save = saveStatus
+
+        createToggleRow(settingsTab, settingsOrder(), "Auto-save changes", "On: every change is written to this account's file. Off: nothing is written until you press Save now",
+            function() return Settings.autoSave end,
+            function(value)
+                Settings.autoSave = value
+                Profiles.write()
+            end)
+        createToggleRow(settingsTab, settingsOrder(), "Profiles also switch features", "Loading a profile turns the Quick switches on or off the way that profile saved them",
+            function() return Settings.profileSwitches end,
+            function(value) Settings.profileSwitches = value end)
+
+        local resetAt = 0
+        local actions = createRow(settingsTab, settingsOrder(), 44)
+        createButton(actions, "Save now", UDim2.new(0, 12, 0, 8), UDim2.fromOffset(120, 28), function()
+            Profiles.write()
+        end, true)
+        createButton(actions, "Revert session", UDim2.new(0, 140, 0, 8), UDim2.fromOffset(120, 28), function()
+            Profiles.load(Profiles.Boot, "the start of this session")
+        end)
+        createButton(actions, "Reset defaults", UDim2.new(0, 268, 0, 8), UDim2.fromOffset(120, 28), function()
+            if os.clock() - resetAt > 4 then
+                resetAt = os.clock()
+                setStatus("Save", "press Reset defaults again within 4 seconds to confirm")
+                return
+            end
+            resetAt = 0
+            Profiles.load(Profiles.Defaults, "the script defaults")
+        end)
+
+        local profileRow = createRow(settingsTab, settingsOrder(), 90)
+        createLabel(profileRow, "Named profiles (this account)", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
+        local nameBox = createInput(profileRow, "profile name, up to 40 characters", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 26))
+        local profileList
+        local function refreshProfiles()
+            local items = {}
+            for _, name in ipairs(Profiles.names()) do
+                local entry = Settings.profiles[name]
+                local okDate, when = pcall(os.date, "%Y-%m-%d %H:%M", entry.at)
+                items[#items + 1] = { key = name, text = ("%s   (%s)"):format(name, okDate and tostring(when) or "?") }
+            end
+            profileList.setItems(items)
+        end
+        local deleteAt, deleteName = 0, nil
+        createButton(profileRow, "Save as", UDim2.new(0, 12, 0, 60), UDim2.fromOffset(100, 24), function()
+            local saved, why = Profiles.saveAs(nameBox.Text)
+            if saved then
+                nameBox.Text = saved
+                refreshProfiles()
+                profileList.select(saved)
+            else
+                setStatus("Save", why)
+            end
+        end, true)
+        createButton(profileRow, "Load", UDim2.new(0, 120, 0, 60), UDim2.fromOffset(100, 24), function()
+            local loaded, why = Profiles.loadNamed(nameBox.Text)
+            if not loaded then
+                setStatus("Save", why)
+            end
+        end)
+        createButton(profileRow, "Delete", UDim2.new(0, 228, 0, 60), UDim2.fromOffset(100, 24), function()
+            local name = Profiles.cleanName(nameBox.Text)
+            if not name or Settings.profiles[name] == nil then
+                setStatus("Save", "pick or type the name of a saved profile")
+                return
+            end
+            if deleteName ~= name or os.clock() - deleteAt > 4 then
+                deleteName, deleteAt = name, os.clock()
+                setStatus("Save", ("press Delete again within 4 seconds to delete %q"):format(name))
+                return
+            end
+            deleteName = nil
+            Profiles.delete(name)
+            refreshProfiles()
+        end)
+        profileList = createList(settingsTab, settingsOrder(), 120, function(key)
+            nameBox.Text = key
+        end)
+        profileList.noSave = true
+        refreshProfiles()
+        Profiles.Refreshers[#Profiles.Refreshers + 1] = refreshProfiles
+
+        local codeRow = createRow(settingsTab, settingsOrder(), 124)
+        createLabel(codeRow, "Share settings between accounts", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
+        local codeBox = createInput(codeRow, "settings code: press Make code, or paste one here", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 26))
+        createButton(codeRow, "Make code", UDim2.new(0, 12, 0, 60), UDim2.fromOffset(110, 24), function()
+            local code = Profiles.exportCode()
+            codeBox.Text = code
+            local clip = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard) or nil
+            local copied = clip ~= nil and pcall(clip, code)
+            setStatus("Save", copied and "code copied to the clipboard" or "code is in the box: select it and copy it by hand")
+        end, true)
+        createButton(codeRow, "Import code", UDim2.new(0, 130, 0, 60), UDim2.fromOffset(110, 24), function()
+            local ok, why = Profiles.importCode(codeBox.Text)
+            if not ok then
+                setStatus("Save", why)
+            end
+        end)
+        local idBox = createInput(codeRow, "UserId of your other account", UDim2.new(0, 12, 0, 92), UDim2.fromOffset(230, 24))
+        createButton(codeRow, "Copy its settings", UDim2.new(0, 250, 0, 92), UDim2.fromOffset(136, 24), function()
+            local ok, why = Profiles.importAccount(idBox.Text)
+            if ok then
+                refreshProfiles()
+            else
+                setStatus("Save", why)
+            end
+        end)
+
+        -- After a load: theme, images and every row are repainted from the new values.
+        Profiles.afterLoad = function()
+            local preset = presetByName(Settings.theme) or Presets[1]
+            Settings.theme = preset.name
+            loadPreset(preset)
+            Images.bg, Images.banner = nil, nil
+            applyImages()
+            applyTheme()
+            restoreImage("bg")
+            restoreImage("banner")
+            if rarityButton then
+                rarityButton.Text = Config.Fuse.MaterialMaxRarity
+            end
+            for _, refresh in ipairs(Profiles.Refreshers) do
+                pcall(refresh)
+            end
+        end
+    end
+    local saveHint = createLabel(settingsTab, "Each Roblox account keeps its own file in the ABSHub/accounts folder, so two accounts on one PC never overwrite each other. A profile stores the theme, images, Anti AFK, the Quick switch memory and every panel option; loading one applies it at once. With Auto-save off, nothing is written until Save now, Save as, or Auto-save is switched back on. Revert session returns to what was loaded when the script started.", UDim2.new(), UDim2.new(1, -6, 0, 68), 10, "dim")
+    saveHint.LayoutOrder = settingsOrder()
+    saveHint.TextYAlignment = Enum.TextYAlignment.Top
 
     createSection(settingsTab, settingsOrder(), "Startup and safety")
     createToggleRow(settingsTab, settingsOrder(), "Anti AFK", "Stops the idle kick: a VirtualUser pulse when Roblox reports you idle, plus one every 4 minutes",
