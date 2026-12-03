@@ -1,4 +1,4 @@
--- ABS_Panel.lua  (v11.5: Settings are saved per Roblox account (UserId), with named profiles, an Auto-save switch, Revert, Reset defaults, settings codes and copy-from-account; v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
+-- ABS_Panel.lua  (v11.6: new colours (Snow, Onyx, Crimson, Sunset, Graphite), a glass look (see-through panels, light edge, soft sheen), roundness, window size and a custom accent colour, all saved; v11.5: Settings are saved per Roblox account (UserId), with named profiles, an Auto-save switch, Revert, Reset defaults, settings codes and copy-from-account; v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
 -- Anime Brawlers Simulator, PlaceId 117337409758030
 -- Built from Place_117337409758030.rbxlx (client scripts + ReplicatedStorage only).
 -- Layout: left sidebar tabs (Farm / Star / Fuse / Settings), main options, right Quick panel
@@ -2540,6 +2540,27 @@ local Presets = {
       window = rgb(14, 14, 18), sidebar = rgb(20, 20, 26), panel = rgb(26, 26, 33), row = rgb(32, 32, 40),
       button = rgb(46, 46, 58), switchOff = rgb(70, 70, 82), accent = rgb(46, 204, 87), accent2 = rgb(120, 240, 150),
       text = rgb(235, 235, 240), dim = rgb(150, 150, 160), onAccent = rgb(10, 10, 12) },
+    -- v11.6 colours. Snow is the light (white) theme, Onyx is pure black, Crimson is red.
+    { name = "Snow",
+      window = rgb(244, 245, 249), sidebar = rgb(255, 255, 255), panel = rgb(236, 238, 244), row = rgb(255, 255, 255),
+      button = rgb(226, 229, 238), switchOff = rgb(196, 200, 212), accent = rgb(10, 132, 255), accent2 = rgb(100, 210, 255),
+      text = rgb(24, 26, 32), dim = rgb(104, 110, 126), onAccent = rgb(255, 255, 255) },
+    { name = "Onyx",
+      window = rgb(0, 0, 0), sidebar = rgb(10, 10, 12), panel = rgb(16, 16, 19), row = rgb(22, 22, 26),
+      button = rgb(36, 36, 42), switchOff = rgb(58, 58, 66), accent = rgb(245, 245, 250), accent2 = rgb(160, 162, 175),
+      text = rgb(245, 245, 248), dim = rgb(140, 142, 152), onAccent = rgb(8, 8, 10) },
+    { name = "Crimson",
+      window = rgb(28, 12, 14), sidebar = rgb(38, 16, 19), panel = rgb(46, 19, 23), row = rgb(56, 24, 29),
+      button = rgb(84, 34, 41), switchOff = rgb(108, 52, 60), accent = rgb(255, 59, 69), accent2 = rgb(255, 125, 110),
+      text = rgb(255, 238, 238), dim = rgb(214, 160, 164), onAccent = rgb(40, 6, 10) },
+    { name = "Sunset",
+      window = rgb(34, 20, 26), sidebar = rgb(46, 26, 32), panel = rgb(54, 31, 38), row = rgb(64, 37, 44),
+      button = rgb(92, 52, 58), switchOff = rgb(114, 72, 78), accent = rgb(255, 106, 90), accent2 = rgb(255, 184, 92),
+      text = rgb(255, 242, 236), dim = rgb(214, 170, 160), onAccent = rgb(52, 14, 10) },
+    { name = "Graphite",
+      window = rgb(28, 29, 33), sidebar = rgb(37, 38, 43), panel = rgb(45, 46, 52), row = rgb(54, 55, 62),
+      button = rgb(72, 74, 84), switchOff = rgb(98, 100, 112), accent = rgb(142, 160, 255), accent2 = rgb(190, 200, 255),
+      text = rgb(240, 241, 246), dim = rgb(160, 164, 178), onAccent = rgb(14, 16, 40) },
 }
 
 local function presetByName(name)
@@ -2568,7 +2589,15 @@ local Settings = { theme = "Sakura", visibility = 0.55, bgUrl = "", bgFile = "",
     autoSave = true,          -- panel: write every change to this account's file; off = only "Save now" and "Save as" write
     profileSwitches = false,  -- panel: loading a profile also switches the Quick switches as that profile saved them
     profiles = {},            -- [name] = { at = os.time(), data = bundle }: the named profiles of this account
+    -- v11.6 look. glass = how see-through the panels are (0 = solid, the old look); rounding and uiScale are multipliers.
+    glass = 0.22, rounding = 1.0, uiScale = 1.0, glassEdge = true,
+    accentOn = false, accentHue = 0.93, accentSat = 0.55, accentVal = 1.0, -- custom accent colour (HSV, each 0 to 1)
 }
+local STYLE_NUMBERS = {
+    glass = { 0, 0.7 }, rounding = { 0.5, 1.6 }, uiScale = { 0.8, 1.25 },
+    accentHue = { 0, 1 }, accentSat = { 0, 1 }, accentVal = { 0.3, 1 },
+}
+local STYLE_FLAGS = { "glassEdge", "accentOn" }
 -- The Quick switches that are remembered between runs (same names as the Features table).
 local QUICK_FEATURES = { Farm = true, Click = true, Trial = true, Equip = true, Fuse = true, Hatch = true }
 local Persist = { dirty = false }
@@ -2734,6 +2763,8 @@ function Profiles.export()
         switches = switches,
         bgUrl = Settings.bgUrl, bannerUrl = Settings.bannerUrl,
         bgFile = Settings.bgFile, bannerFile = Settings.bannerFile,
+        glass = Settings.glass, rounding = Settings.rounding, uiScale = Settings.uiScale, glassEdge = Settings.glassEdge,
+        accentOn = Settings.accentOn, accentHue = Settings.accentHue, accentSat = Settings.accentSat, accentVal = Settings.accentVal,
         config = snapshotConfig(),
     }
 end
@@ -2845,6 +2876,16 @@ function Profiles.read(data)
             bundle[key] = data[key]
         end
     end
+    for key, range in pairs(STYLE_NUMBERS) do
+        if type(data[key]) == "number" and data[key] == data[key] then
+            bundle[key] = math.clamp(data[key], range[1], range[2])
+        end
+    end
+    for _, key in ipairs(STYLE_FLAGS) do
+        if type(data[key]) == "boolean" then
+            bundle[key] = data[key]
+        end
+    end
     if type(data.switches) == "table" then
         local switches = {}
         for name in pairs(QUICK_FEATURES) do
@@ -2915,7 +2956,8 @@ end
 -- Puts a bundle into Settings and Config. switchMode: nil = ignore the Quick switch memory, "store" = remember it for the
 -- next execute, "live" = remember it and switch the running features on or off to match.
 function Profiles.apply(bundle, switchMode)
-    for _, key in ipairs({ "theme", "visibility", "antiAfk", "restoreSwitches", "bgUrl", "bannerUrl", "bgFile", "bannerFile" }) do
+    for _, key in ipairs({ "theme", "visibility", "antiAfk", "restoreSwitches", "bgUrl", "bannerUrl", "bgFile", "bannerFile",
+        "glass", "rounding", "uiScale", "glassEdge", "accentOn", "accentHue", "accentSat", "accentVal" }) do
         if bundle[key] ~= nil then
             Settings[key] = bundle[key]
         end
@@ -3106,7 +3148,20 @@ local function loadSettings()
     setStatus("Save", "loaded from " .. Profiles.Source)
 end
 
+-- Preset first, then the custom accent colour on top when it is switched on.
+local function loadTheme()
+    loadPreset(presetByName(Settings.theme) or Presets[1])
+    if Settings.accentOn then
+        local accent = Color3.fromHSV(Settings.accentHue, Settings.accentSat, Settings.accentVal)
+        Theme.accent = accent
+        Theme.accent2 = Color3.fromHSV(Settings.accentHue, Settings.accentSat * 0.45, 1)
+        local brightness = 0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B
+        Theme.onAccent = brightness > 0.6 and Color3.fromRGB(16, 16, 20) or Color3.new(1, 1, 1)
+    end
+end
+
 -- Theme binding -------------------------------------------------------
+local Corners = setmetatable({}, { __mode = "k" })    -- [UICorner] = base radius in pixels (scaled by Settings.rounding)
 local Bound = setmetatable({}, { __mode = "k" })      -- [instance] = { Property = themeKey }
 local Cards = setmetatable({}, { __mode = "k" })      -- [instance] = BackgroundTransparency while a background image is shown
 local Gradients = setmetatable({}, { __mode = "k" })  -- [UIGradient] = true (accent -> accent2)
@@ -3123,9 +3178,25 @@ local function bind(instance, property, key)
     return instance
 end
 
+-- Panels are see-through by Settings.glass; with a background image they keep their own (image) transparency.
+local function cardAlpha(whenImage)
+    if Images.bg ~= nil then
+        return whenImage
+    end
+    return Settings.glass
+end
+
+-- Radii of 8 and up follow the roundness setting; smaller ones (switch knobs) stay round.
+local function roundedRadius(base)
+    if base < 8 then
+        return base
+    end
+    return math.floor(math.clamp(base * Settings.rounding, 0, 30) + 0.5)
+end
+
 local function card(instance, whenImage)
     Cards[instance] = whenImage
-    instance.BackgroundTransparency = Images.bg ~= nil and whenImage or 0
+    instance.BackgroundTransparency = cardAlpha(whenImage)
 end
 
 local function trackGradient(parent, rotation)
@@ -3148,9 +3219,11 @@ local function applyTheme()
             pcall(function() instance[property] = Theme[key] end)
         end
     end
-    local hasImage = Images.bg ~= nil
     for instance, whenImage in pairs(Cards) do
-        pcall(function() instance.BackgroundTransparency = hasImage and whenImage or 0 end)
+        pcall(function() instance.BackgroundTransparency = cardAlpha(whenImage) end)
+    end
+    for cornerObject, base in pairs(Corners) do
+        pcall(function() cornerObject.CornerRadius = UDim.new(0, roundedRadius(base)) end)
     end
     for gradient in pairs(Gradients) do
         pcall(function() gradient.Color = ColorSequence.new(Theme.accent, Theme.accent2) end)
@@ -3166,7 +3239,7 @@ local function setPreset(name)
         return
     end
     Settings.theme = name
-    loadPreset(preset)
+    loadTheme()
     applyTheme()
     saveSettings()
 end
@@ -3338,7 +3411,10 @@ local function create(className, props, parent)
 end
 
 local function corner(parent, radius)
-    return create("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, parent)
+    local base = radius or 8
+    local instance = create("UICorner", { CornerRadius = UDim.new(0, roundedRadius(base)) }, parent)
+    Corners[instance] = base
+    return instance
 end
 
 local function sequence()
@@ -3629,7 +3705,7 @@ local function buildPanel()
     loadSettings()
     local startPreset = presetByName(Settings.theme) or Presets[1]
     Settings.theme = startPreset.name
-    loadPreset(startPreset)
+    loadTheme()
 
     local gui = create("ScreenGui", {
         Name = "ABSHelperPanel",
@@ -3659,14 +3735,17 @@ local function buildPanel()
     local CONTENT_W = QUICK_X - PAD - CONTENT_X
 
     local window = create("Frame", {
-        Position = UDim2.new(0.5, -WIDTH / 2, 0.5, -HEIGHT / 2),
+        AnchorPoint = Vector2.new(0.5, 0.5), -- the window grows and shrinks around its centre
+        Position = UDim2.fromScale(0.5, 0.5),
         Size = UDim2.fromOffset(WIDTH, HEIGHT),
         BorderSizePixel = 0,
     }, gui)
     bind(window, "BackgroundColor3", "window")
+    card(window, 0)
     corner(window, 14)
     local windowStroke = create("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, window)
-    trackGradient(windowStroke, 45)
+    local edgeGradient = trackGradient(windowStroke, 45)
+    UiRefs.scale = create("UIScale", { Scale = Settings.uiScale }, window)
 
     -- Background image (first child, so everything else is drawn above it)
     local bgImage = create("ImageLabel", {
@@ -3678,6 +3757,44 @@ local function buildPanel()
     }, window)
     corner(bgImage, 14)
     UiRefs.bg = bgImage
+
+    -- Soft light from the top, like the sheen on a glass pane (drawn above the image, below every control).
+    local sheen = create("Frame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        Active = false,
+    }, window)
+    corner(sheen, 14)
+    create("UIGradient", {
+        Rotation = 90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.84),
+            NumberSequenceKeypoint.new(0.35, 0.95),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+    }, sheen)
+
+    -- Window size, light edge and sheen follow the style settings after every repaint.
+    Restylers[#Restylers + 1] = function()
+        UiRefs.scale.Scale = Settings.uiScale
+        local lightTheme = (0.299 * Theme.window.R + 0.587 * Theme.window.G + 0.114 * Theme.window.B) > 0.6
+        sheen.Visible = Settings.glassEdge and not lightTheme
+        if Settings.glassEdge then
+            local edge = lightTheme and Color3.fromRGB(150, 156, 172) or Color3.new(1, 1, 1)
+            windowStroke.Thickness = 1.5
+            edgeGradient.Color = ColorSequence.new(edge, edge)
+            edgeGradient.Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.1),
+                NumberSequenceKeypoint.new(0.5, 0.78),
+                NumberSequenceKeypoint.new(1, 0.3),
+            })
+        else
+            windowStroke.Thickness = 2
+            edgeGradient.Color = ColorSequence.new(Theme.accent, Theme.accent2)
+            edgeGradient.Transparency = NumberSequence.new(0)
+        end
+    end
 
     -- Title bar (drag handle)
     local titleBar = create("Frame", { Size = UDim2.new(1, 0, 0, TOP_H), BorderSizePixel = 0 }, window)
@@ -4175,7 +4292,8 @@ local function buildPanel()
     createHeader(settingsTab, settingsOrder(), "Settings", "Make the hub yours :3")
 
     createSection(settingsTab, settingsOrder(), "Theme")
-    local chipFrame = create("Frame", { Size = UDim2.new(1, -6, 0, 80), BackgroundTransparency = 1, LayoutOrder = settingsOrder() }, settingsTab)
+    local chipRows = math.ceil(#Presets / 3)
+    local chipFrame = create("Frame", { Size = UDim2.new(1, -6, 0, chipRows * 36 + (chipRows - 1) * 8), BackgroundTransparency = 1, LayoutOrder = settingsOrder() }, settingsTab)
     create("UIGridLayout", {
         CellSize = UDim2.new(0, 130, 0, 36),
         CellPadding = UDim2.new(0, 6, 0, 8),
@@ -4196,6 +4314,13 @@ local function buildPanel()
         }, chipFrame)
         corner(chip, 10)
         create("UIGradient", { Color = ColorSequence.new(preset.accent, preset.accent2), Rotation = 30 }, chip)
+        -- a dot in the theme's own base colour, so Snow shows as white and Onyx as black
+        local swatch = create("Frame", {
+            Position = UDim2.new(0, 8, 0.5, -7), Size = UDim2.fromOffset(14, 14),
+            BackgroundColor3 = preset.window, BorderSizePixel = 0,
+        }, chip)
+        create("UICorner", { CornerRadius = UDim.new(0, 7) }, swatch)
+        create("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.35, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, swatch)
         local chipStroke = create("UIStroke", { Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 1 }, chip)
         bind(chipStroke, "Color", "text")
         chipStrokes[preset.name] = chipStroke
@@ -4210,6 +4335,39 @@ local function buildPanel()
     end
     Restylers[#Restylers + 1] = paintChips
     paintChips()
+
+    createSection(settingsTab, settingsOrder(), "Glass and style")
+    local function styleSlider(title, min, max, step, key, scale, format)
+        createSliderRow(settingsTab, settingsOrder(), title, min, max, step,
+            function() return math.floor(Settings[key] * scale + 0.5) end,
+            function(value)
+                Settings[key] = value / scale
+                Persist.dirty = true
+                loadTheme()
+                applyTheme()
+            end,
+            format)
+    end
+    local function percent(value) return ("%d%%"):format(value) end
+    styleSlider("Glass (see-through panels)", 0, 70, 5, "glass", 100, percent)
+    createToggleRow(settingsTab, settingsOrder(), "Glass edge and sheen", "A thin light edge and a soft shine from the top, like a glass pane. Off: plain accent border",
+        function() return Settings.glassEdge end,
+        function(value)
+            Settings.glassEdge = value
+            applyTheme()
+        end)
+    styleSlider("Roundness", 50, 160, 10, "rounding", 100, percent)
+    styleSlider("Window size", 80, 125, 5, "uiScale", 100, percent)
+    createToggleRow(settingsTab, settingsOrder(), "Custom accent colour", "Replaces the theme's accent with the colour picked below",
+        function() return Settings.accentOn end,
+        function(value)
+            Settings.accentOn = value
+            loadTheme()
+            applyTheme()
+        end)
+    styleSlider("Accent hue", 0, 360, 5, "accentHue", 360, function(value) return ("%d deg"):format(value) end)
+    styleSlider("Accent saturation", 0, 100, 5, "accentSat", 100, percent)
+    styleSlider("Accent brightness", 30, 100, 5, "accentVal", 100, percent)
 
     createSection(settingsTab, settingsOrder(), "Images from a link")
     local function createImageCard(order, title, slot)
@@ -4365,7 +4523,7 @@ local function buildPanel()
         Profiles.afterLoad = function()
             local preset = presetByName(Settings.theme) or Presets[1]
             Settings.theme = preset.name
-            loadPreset(preset)
+            loadTheme()
             Images.bg, Images.banner = nil, nil
             applyImages()
             applyTheme()
