@@ -1,4 +1,4 @@
--- ABS_Panel.lua  (v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
+-- ABS_Panel.lua  (v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
 -- Anime Brawlers Simulator, PlaceId 117337409758030
 -- Built from Place_117337409758030.rbxlx (client scripts + ReplicatedStorage only).
 -- Layout: left sidebar tabs (Farm / Star / Fuse / Settings), main options, right Quick panel
@@ -132,6 +132,17 @@ local Config = {
         StandOffset = Vector3.new(0, 3, 6), -- UNCALIBRATED: where to stand relative to the star part
         NoYenRetry = 2,                  -- UNCALIBRATED: seconds to wait after an InsufficientYen answer before trying again (Auto Star stays on)
         ArriveDelay = 0.4,               -- UNCALIBRATED: wait after moving so the game's proximity check (runs every 0.1 s) sees you
+    },
+    Performance = {
+        -- Graphics presets for weak PCs and AFK farming. "Off" writes every changed value back.
+        Mode = "Off",                    -- panel: Off | Medium | Low | Potato
+        BatchSize = 600,                 -- UNCALIBRATED: objects processed per frame during a sweep (lower = smoother but slower)
+        MaxObjects = 500000,             -- safety bound: most Workspace and Lighting objects one sweep will touch
+    },
+
+    Move = {
+        Enabled = false,                 -- panel: hold WalkSpeed at the value below
+        WalkSpeed = 50,                  -- panel, UNCALIBRATED: studs per second (the Roblox default is 16)
     },
 }
 
@@ -279,7 +290,7 @@ end
 ----------------------------------------------------------------------
 -- Status (rendered by the panel once it exists)
 ----------------------------------------------------------------------
-local Status = { Farm = "off", Fuse = "off", Hatch = "off", Trial = "off", Equip = "off", Click = "off", Game = "-" }
+local Status = { Farm = "off", Fuse = "off", Hatch = "off", Trial = "off", Equip = "off", Click = "off", Game = "-", Perf = "off" }
 local statusLabels = {}
 -- Worker threads (the feature loops) must never touch GUI instances: in this executor they run
 -- without the capability to access them ("cannot access 'Instance' (lacking capability Plugin)"),
@@ -1949,6 +1960,341 @@ function Click.step()
 end
 
 ----------------------------------------------------------------------
+-- Feature: Performance mode (graphics presets) and Walk Speed
+-- Performance: every value a preset changes is saved first (Perf.Saved) and written back by "Off" and by Close.
+-- Sweeps run in batches on a worker thread (Config.Performance.BatchSize objects per frame) and only touch Workspace
+-- and Lighting objects, never GUI. Objects the game spawns later are handled by DescendantAdded while a preset is on.
+-- UNKNOWN until it runs in the game: whether this executor lets scripts write settings().Rendering.QualityLevel and
+-- Terrain.Decoration. Both are pcall-wrapped and the status line counts what was refused.
+-- Lighting.Technology cannot be changed from a script, so it is left alone.
+-- Emit() ignores Enabled, so "off" also sets the emitter Lifetime to 0; "half" only halves continuous Rate (bursts stay).
+-- Objects the game parks outside Workspace lose their saved entry (DescendantRemoving) and keep the reduced values
+-- until the game rebuilds them.
+-- Walk speed: Humanoid.WalkSpeed is held every Heartbeat, so a game script that resets it loses; Off or Close gives the
+-- value seen when the feature took the Humanoid back.
+-- One table each on purpose: the main chunk is close to Luau's limit of 200 local variables.
+----------------------------------------------------------------------
+local Perf = {
+    Order = { "Off", "Medium", "Low", "Potato" },
+    Presets = {
+        -- level = settings().Rendering.QualityLevel (1 to 21). UNCALIBRATED: the levels and what each flag buys on your PC.
+        Medium = { level = 5, shadowsOff = true, post = "heavy", particles = "half", lightsOff = false, atmosphereOff = false,
+            calmWater = true, noReflect = false, fastMeshes = false, flatMaterials = false, hideDecals = false },
+        Low = { level = 1, shadowsOff = true, post = "all", particles = "off", lightsOff = true, atmosphereOff = true,
+            calmWater = true, noReflect = true, fastMeshes = true, flatMaterials = false, hideDecals = false },
+        Potato = { level = 1, shadowsOff = true, post = "all", particles = "off", lightsOff = true, atmosphereOff = true,
+            calmWater = true, noReflect = true, fastMeshes = true, flatMaterials = true, hideDecals = true },
+    },
+    Saved = {},      -- [object] = { [property] = original value }
+    Active = nil,    -- the preset table while one is applied
+    Gen = 0,         -- bumps on every mode change; an older sweep exits when it sees a newer generation
+    Failed = 0,      -- objects or properties the executor refused in the current run
+    Hooked = false,
+}
+
+local Move = { Humanoid = nil, Original = nil, Errors = 0 }
+
+function Perf.write(object, property, value)
+    object[property] = value
+end
+
+-- Writes a value and remembers the first original. Equal values are skipped, so nothing is saved needlessly.
+function Perf.set(object, property, value)
+    local current = object[property]
+    if current == value then
+        return
+    end
+    local saved = Perf.Saved[object]
+    if saved == nil then
+        saved = {}
+        Perf.Saved[object] = saved
+    end
+    if saved[property] == nil then
+        saved[property] = current
+    end
+    object[property] = value
+end
+
+-- Scales from the saved original, so applying twice (a sweep and DescendantAdded can both see an object) never compounds.
+function Perf.scale(object, property, factor)
+    local saved = Perf.Saved[object]
+    local base = saved and saved[property]
+    if base == nil then
+        base = object[property]
+    end
+    Perf.set(object, property, base * factor)
+end
+
+function Perf.try(object, property, value)
+    local ok = pcall(Perf.set, object, property, value)
+    if not ok then
+        Perf.Failed += 1
+    end
+    return ok
+end
+
+function Perf.applyObject(object, preset)
+    if object:IsA("BasePart") then
+        if object:IsA("Terrain") then
+            return
+        end
+        if preset.noReflect then
+            Perf.set(object, "Reflectance", 0)
+        end
+        if preset.flatMaterials then
+            Perf.set(object, "Material", Enum.Material.SmoothPlastic)
+        end
+        if preset.fastMeshes and object:IsA("MeshPart") then
+            Perf.set(object, "RenderFidelity", Enum.RenderFidelity.Performance)
+        end
+        return
+    end
+    if object:IsA("ParticleEmitter") then
+        if preset.particles == "off" then
+            Perf.set(object, "Enabled", false)
+            Perf.set(object, "Lifetime", NumberRange.new(0))
+        elseif preset.particles == "half" then
+            Perf.scale(object, "Rate", 0.5)
+        end
+        return
+    end
+    if object:IsA("Trail") or object:IsA("Beam") or object:IsA("Smoke") or object:IsA("Fire") or object:IsA("Sparkles") then
+        if preset.particles == "off" then
+            Perf.set(object, "Enabled", false)
+        end
+        return
+    end
+    if object:IsA("Light") then
+        if preset.lightsOff then
+            Perf.set(object, "Enabled", false)
+        end
+        return
+    end
+    if object:IsA("Decal") then -- Texture inherits Decal
+        if preset.hideDecals then
+            Perf.set(object, "Transparency", 1)
+        end
+        return
+    end
+    if object:IsA("PostEffect") then
+        if preset.post == "all" or (preset.post == "heavy" and not object:IsA("ColorCorrectionEffect")) then
+            Perf.set(object, "Enabled", false)
+        end
+        return
+    end
+    if object:IsA("Atmosphere") then
+        if preset.atmosphereOff then
+            Perf.set(object, "Density", 0)
+            Perf.set(object, "Haze", 0)
+            Perf.set(object, "Glare", 0)
+        end
+        return
+    end
+    if object:IsA("Clouds") and preset.atmosphereOff then
+        Perf.set(object, "Enabled", false)
+    end
+end
+
+function Perf.applyGlobal(preset)
+    local lighting = game:GetService("Lighting")
+    if preset.shadowsOff then
+        Perf.try(lighting, "GlobalShadows", false)
+    end
+    if preset.noReflect then
+        Perf.try(lighting, "EnvironmentSpecularScale", 0)
+    end
+    local okRender, rendering = pcall(function() return settings().Rendering end)
+    if okRender and rendering then
+        Perf.try(rendering, "QualityLevel", Enum.QualityLevel[("Level%02d"):format(preset.level)])
+    else
+        Perf.Failed += 1
+    end
+    local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    if terrain then
+        if preset.calmWater then
+            Perf.try(terrain, "WaterWaveSize", 0)
+            Perf.try(terrain, "WaterWaveSpeed", 0)
+            if preset.noReflect then
+                Perf.try(terrain, "WaterReflectance", 0)
+            end
+        end
+        if preset.hideDecals then
+            Perf.try(terrain, "Decoration", false)
+        end
+    end
+end
+
+-- Returns true, objects done, objects found; false when a newer request or Stop replaced this sweep.
+function Perf.sweep(preset, gen)
+    local pools = { game:GetService("Lighting"):GetDescendants(), Workspace:GetDescendants() }
+    local total = #pools[1] + #pools[2]
+    local limit = math.max(1, math.floor(tonumber(Config.Performance.MaxObjects) or 500000))
+    local batch = math.max(50, math.floor(tonumber(Config.Performance.BatchSize) or 600))
+    local done = 0
+    for _, pool in ipairs(pools) do
+        for index = 1, #pool do
+            if done >= limit then
+                break
+            end
+            if Perf.Gen ~= gen or Runner.Stopped then
+                return false
+            end
+            local ok = pcall(Perf.applyObject, pool[index], preset)
+            if not ok then
+                Perf.Failed += 1
+            end
+            done += 1
+            if done % batch == 0 then
+                setStatus("Perf", ("applying: %d%%"):format(math.floor(done / total * 100)))
+                task.wait()
+            end
+        end
+    end
+    return true, done, total
+end
+
+-- Writes every saved original back. Returns false when a newer request took over (that request restores the rest).
+function Perf.restore(gen)
+    local objects = {}
+    for object in pairs(Perf.Saved) do
+        objects[#objects + 1] = object
+    end
+    local batch = math.max(50, math.floor(tonumber(Config.Performance.BatchSize) or 600))
+    for index = 1, #objects do
+        if Perf.Gen ~= gen then
+            return false
+        end
+        local object = objects[index]
+        local saved = Perf.Saved[object]
+        if saved then
+            for property, original in pairs(saved) do
+                pcall(Perf.write, object, property, original)
+            end
+            Perf.Saved[object] = nil
+        end
+        if index % batch == 0 then
+            task.wait()
+        end
+    end
+    return true
+end
+
+function Perf.hook()
+    if Perf.Hooked then
+        return
+    end
+    Perf.Hooked = true
+    local function onAdded(object)
+        local preset = Perf.Active
+        if preset then
+            local ok = pcall(Perf.applyObject, object, preset)
+            if not ok then
+                Perf.Failed += 1
+            end
+        end
+    end
+    table.insert(Runner.Connections, Workspace.DescendantAdded:Connect(onAdded))
+    table.insert(Runner.Connections, game:GetService("Lighting").DescendantAdded:Connect(onAdded))
+    table.insert(Runner.Connections, Workspace.DescendantRemoving:Connect(function(object)
+        Perf.Saved[object] = nil
+    end))
+end
+
+function Perf.setMode(mode)
+    local preset = Perf.Presets[mode]
+    if mode ~= "Off" and not preset then
+        return
+    end
+    Config.Performance.Mode = mode
+    Perf.Gen += 1
+    local gen = Perf.Gen
+    Perf.Active = nil
+    setStatus("Perf", preset and ("starting " .. mode) or "restoring original values")
+    task.spawn(function()
+        if not Perf.restore(gen) then
+            return
+        end
+        Perf.Failed = 0
+        if not preset then
+            setStatus("Perf", "off (original values restored)")
+            return
+        end
+        if Runner.Stopped then
+            return
+        end
+        Perf.hook()
+        Perf.Active = preset
+        Perf.applyGlobal(preset)
+        local completed, done, total = Perf.sweep(preset, gen)
+        if not completed then
+            return
+        end
+        local changed = 0
+        for _ in pairs(Perf.Saved) do
+            changed += 1
+        end
+        local text = ("%s on: %d objects changed"):format(mode, changed)
+        if done < total then
+            text = text .. (" (scanned the first %d of %d)"):format(done, total)
+        end
+        if Perf.Failed > 0 then
+            text = text .. (", %d refused by the executor"):format(Perf.Failed)
+        end
+        setStatus("Perf", text)
+        note("performance: " .. text)
+    end)
+end
+
+-- Close: write everything back. A re-executed copy of the script waits on env.ABS_PerfRestoring before it applies a saved mode.
+function Perf.shutdown()
+    Perf.Active = nil
+    Perf.Gen += 1
+    local gen = Perf.Gen
+    env.ABS_PerfRestoring = true
+    task.spawn(function()
+        Perf.restore(gen)
+        env.ABS_PerfRestoring = nil
+    end)
+end
+
+function Move.release()
+    local humanoid, original = Move.Humanoid, Move.Original
+    Move.Humanoid, Move.Original = nil, nil
+    if humanoid and original and humanoid.Parent then
+        pcall(Perf.write, humanoid, "WalkSpeed", original)
+    end
+end
+
+function Move.step()
+    local cfg = Config.Move
+    if Runner.Stopped or not cfg.Enabled then
+        if Move.Humanoid then
+            Move.release()
+        end
+        return
+    end
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if humanoid ~= Move.Humanoid then
+        Move.Humanoid, Move.Original = humanoid, nil
+    end
+    if not humanoid then
+        return
+    end
+    local speed = tonumber(cfg.WalkSpeed)
+    if not speed or speed ~= speed or speed < 1 or speed > 500 then
+        return
+    end
+    local current = humanoid.WalkSpeed
+    if Move.Original == nil then
+        Move.Original = current
+    end
+    if current ~= speed then
+        humanoid.WalkSpeed = speed
+    end
+end
+
+----------------------------------------------------------------------
 -- Feature runner (a step error is reported and retried; 10 in a row stops the feature)
 ----------------------------------------------------------------------
 local Features = {
@@ -2237,12 +2583,14 @@ local PERSISTED = {
     Click = { DelayMs = "number", CapAtGameLimit = "boolean", ShowPress = "boolean" },
     Fuse = { MaxMaterialsPerCall = "number", MaterialMaxRarity = "string", SkipShiny = "boolean", TargetUid = "string|number" },
     Hatch = { World = "number", GachaId = "string|number", Interval = "number", MoveToStar = "boolean" },
+    Performance = { Mode = "string" },
+    Move = { Enabled = "boolean", WalkSpeed = "number" },
 }
 -- Number limits match the panel sliders, so a hand-edited or corrupted file cannot load absurd values.
 local PERSISTED_RANGES = {
     ["Farm.FireGap"] = { 0.1, 1 }, ["Farm.HitTimeout"] = { 2, 15 }, ["Farm.CycleSeconds"] = { 0.5, 5 },
     ["Trial.ButtonGap"] = { 0.5, 5 }, ["Equip.Interval"] = { 1, 10 }, ["Click.DelayMs"] = { 1, 50 },
-    ["Fuse.MaxMaterialsPerCall"] = { 1, 1000 }, ["Hatch.Interval"] = { 0.2, 2 }, ["Hatch.World"] = { 1, 50 },
+    ["Fuse.MaxMaterialsPerCall"] = { 1, 1000 }, ["Hatch.Interval"] = { 0.2, 2 }, ["Hatch.World"] = { 1, 50 }, ["Move.WalkSpeed"] = { 1, 500 },
 }
 
 local function acceptSavedValue(section, key, kinds, value)
@@ -2266,6 +2614,9 @@ local function acceptSavedValue(section, key, kinds, value)
         end
     elseif valueType == "string" then
         if #value > 200 then
+            return false
+        end
+        if key == "Mode" and not (value == "Off" or Perf.Presets[value] ~= nil) then
             return false
         end
         if key == "MaterialMaxRarity" and RarityRank[value] == nil then
@@ -3529,6 +3880,44 @@ local function buildPanel()
         function() return Settings.restoreSwitches end,
         function(value) Settings.restoreSwitches = value end)
 
+    createSection(settingsTab, settingsOrder(), "Performance mode")
+    do
+        local perfRow = createRow(settingsTab, settingsOrder(), 104)
+        createLabel(perfRow, "Graphics preset", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
+        local perfButtons = {}
+        local function paintPerf()
+            for name, button in pairs(perfButtons) do
+                local active = name == Config.Performance.Mode
+                button.BackgroundColor3 = active and Theme.accent or Theme.button
+                button.TextColor3 = active and Theme.onAccent or Theme.text
+            end
+        end
+        for index, name in ipairs(Perf.Order) do
+            perfButtons[name] = createButton(perfRow, name, UDim2.new(0, 12 + (index - 1) * 97, 0, 28), UDim2.fromOffset(91, 28), function()
+                Perf.setMode(name)
+                paintPerf()
+                saveSettings()
+            end)
+        end
+        Restylers[#Restylers + 1] = paintPerf
+        paintPerf()
+        local perfStatus = createLabel(perfRow, Status.Perf, UDim2.new(0, 12, 0, 62), UDim2.new(1, -24, 0, 36), 11, "accent")
+        perfStatus.TextYAlignment = Enum.TextYAlignment.Top
+        statusLabels.Perf = perfStatus
+    end
+    local perfHint = createLabel(settingsTab, "Medium: shadows and heavy post effects off, half the continuous particles, calm water, quality 5. Low: no particles, lights, haze or reflections, simple meshes, quality 1. Potato: Low plus flat plastic everywhere, no decals or textures, no terrain grass. Off puts every changed value back.", UDim2.new(), UDim2.new(1, -6, 0, 54), 10, "dim")
+    perfHint.LayoutOrder = settingsOrder()
+    perfHint.TextYAlignment = Enum.TextYAlignment.Top
+
+    createSection(settingsTab, settingsOrder(), "Movement")
+    createToggleRow(settingsTab, settingsOrder(), "Custom walk speed", "Holds your Humanoid WalkSpeed at the value below, even if the game resets it; Off gives the old speed back",
+        function() return Config.Move.Enabled end,
+        function(value) Config.Move.Enabled = value end)
+    createSliderRow(settingsTab, settingsOrder(), "Walk speed", 16, 300, 1,
+        function() return math.clamp(tonumber(Config.Move.WalkSpeed) or 16, 16, 300) end,
+        function(value) Config.Move.WalkSpeed = value end,
+        function(value) return ("%d studs/s (default 16)"):format(value) end)
+
     createSection(settingsTab, settingsOrder(), "Window")
     local stopRow = createRow(settingsTab, settingsOrder(), 46)
     createLabel(stopRow, "Stop everything and close", UDim2.new(0, 12, 0, 0), UDim2.new(0.6, 0, 1, 0), 13, "text", true)
@@ -3636,6 +4025,8 @@ local function stop()
         Panel.Gui:Destroy()
         Panel.Gui = nil
     end
+    Move.release()
+    Perf.shutdown()
     note("stopped")
 end
 
@@ -3649,5 +4040,26 @@ if not okBuild then
 end
 
 startAntiAfk()
+table.insert(Runner.Connections, game:GetService("RunService").Heartbeat:Connect(function()
+    local ok, err = pcall(Move.step)
+    if not ok then
+        Move.Errors += 1
+        if Move.Errors == 1 or Move.Errors % 300 == 0 then
+            warn(("[ABS] walk speed step failed (x%d): %s"):format(Move.Errors, tostring(err)))
+        end
+    end
+end))
+if Perf.Presets[Config.Performance.Mode] ~= nil then
+    task.spawn(function()
+        local waited = 0
+        while env.ABS_PerfRestoring and waited < 15 and not Runner.Stopped do
+            task.wait(0.25)
+            waited += 0.25
+        end
+        if not Runner.Stopped and Perf.Presets[Config.Performance.Mode] ~= nil then
+            Perf.setMode(Config.Performance.Mode)
+        end
+    end)
+end
 restoreQuickSwitches()
 note("panel ready. RightShift shows or hides it.")
