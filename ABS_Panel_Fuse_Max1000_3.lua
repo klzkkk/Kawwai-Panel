@@ -1,4 +1,4 @@
--- ABS_Panel.lua  (v11.8: tabs, Quick switches and sections are ordered by relevance; black and white accent colours, one-tap accent swatches, theme chips show their own base colour; v11.7: the hub is reorganised into grouped tabs (Automation, Fighters, Game, Hub) and Settings is split into Appearance, Tweaks and Profiles; v11.6: new colours (Snow, Onyx, Crimson, Sunset, Graphite), a glass look (see-through panels, light edge, soft sheen), roundness, window size and a custom accent colour, all saved; v11.5: Settings are saved per Roblox account (UserId), with named profiles, an Auto-save switch, Revert, Reset defaults, settings codes and copy-from-account; v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
+-- ABS_Panel.lua  (v11.9: Discord webhook tab (Secret and Secret Shiny alerts with your name and avatar, editable messages, test buttons) and lighter theme chips; v11.8: tabs, Quick switches and sections are ordered by relevance; black and white accent colours, one-tap accent swatches, theme chips show their own base colour; v11.7: the hub is reorganised into grouped tabs (Automation, Fighters, Game, Hub) and Settings is split into Appearance, Tweaks and Profiles; v11.6: new colours (Snow, Onyx, Crimson, Sunset, Graphite), a glass look (see-through panels, light edge, soft sheen), roundness, window size and a custom accent colour, all saved; v11.5: Settings are saved per Roblox account (UserId), with named profiles, an Auto-save switch, Revert, Reset defaults, settings codes and copy-from-account; v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
 -- Anime Brawlers Simulator, PlaceId 117337409758030
 -- Built from Place_117337409758030.rbxlx (client scripts + ReplicatedStorage only).
 -- Layout: left sidebar tabs (Farm / Star / Fuse / Settings), main options, right Quick panel
@@ -99,6 +99,19 @@ local Config = {
         ShowPress = true,                -- panel: pulse the HUD's round DPC button like a real press
         PulseGap = 0.16,                 -- UNCALIBRATED: seconds between button pulses (one pulse takes about 0.23 s)
         BurstSeconds = 0.1,              -- UNCALIBRATED: after a late frame, at most this many seconds of clicks go out at once
+    },
+
+    Webhook = {
+        -- Not in PERSISTED on purpose: the URL is a secret, so it is saved only in this account's own file (Profiles.serialize)
+        -- and never ends up in settings codes, named profiles or "Copy its settings".
+        Enabled = false,                 -- panel: master switch
+        Url = "",                        -- panel: https://discord.com/api/webhooks/<id>/<token>
+        NotifySecret = true,             -- panel: alert for a Secret fighter
+        NotifyShiny = true,              -- panel: alert for a Secret Shiny fighter
+        SecretMessage = "{display} (@{user}) just hatched a Secret: {fighter}!",
+        ShinyMessage = "{display} (@{user}) just hatched a SHINY Secret: {fighter}!!",
+        MinGap = 1.0,                    -- UNCALIBRATED: seconds between two posts (Discord answers 429 when a webhook is hit too fast)
+        MaxRetries = 2,                  -- UNCALIBRATED: resends after an HTTP 429
     },
 
     Equip = {
@@ -2465,6 +2478,9 @@ table.insert(Runner.Connections, ActionResult.OnClientEvent:Connect(function(suc
     if kind == "StarOpen" then
         Hatch.Pending = false -- farm and other actions also answer here; only a star result frees the star
     end
+    if kind == "StarOpen" and success == true and Runner.Webhook then
+        Runner.Webhook.OnStarOpen(data)
+    end
     if success == false and type(message) == "string" and message ~= "" then
         setStatus("Game", message)
         if Runner.Running.Farm and (os.clock() - Farm.LastServerNote) > 2 then
@@ -2781,6 +2797,7 @@ function Profiles.serialize()
     out.autoSave = Settings.autoSave
     out.profileSwitches = Settings.profileSwitches
     out.profiles = Settings.profiles
+    out.webhook = Runner.Webhook and Runner.Webhook.Export() or nil -- account file only, never in export()
     return out
 end
 
@@ -3143,6 +3160,9 @@ local function loadSettings()
             Settings.profileSwitches = data.profileSwitches
         end
         Settings.profiles = Profiles.readProfiles(data.profiles)
+        if Runner.Webhook then
+            Runner.Webhook.Restore(data.webhook)
+        end
     end
     Profiles.Boot = Profiles.export()
     setStatus("Save", "loaded from " .. Profiles.Source)
@@ -3296,6 +3316,248 @@ local function httpGet(url)
         return nil, "http " .. tostring(response.StatusCode)
     end
     return response.Body
+end
+
+----------------------------------------------------------------------
+-- Discord webhook: posts to a channel when a Secret or Secret Shiny fighter is hatched.
+-- Source of the hatch result: ActionResult(success, message, data, "StarOpen") with data = list of fighters
+-- ({ UID, Name, Rarity, Shiny, ... }, GameClient.lua ~3340 reads data[1].UID); the same list is played by GachaRollVisual,
+-- which reads .Name, .Rarity and .Shiny. Other ways of getting a fighter (codes, gifts, rifts) are not covered.
+-- Everything sits in one do-block and is reached as Runner.Webhook, so the file's top-level local count stays as it was.
+----------------------------------------------------------------------
+do
+    local Webhook = { Seen = {}, SeenCount = 0, Queue = {}, Busy = false, Avatar = nil, Sent = 0, Failed = 0, MaxMessage = 300 }
+    Runner.Webhook = Webhook
+    Status.Webhook = "off"
+
+    local ALLOWED_HOSTS = { ["discord.com"] = true, ["canary.discord.com"] = true, ["ptb.discord.com"] = true, ["discordapp.com"] = true }
+
+    -- Pure: the trimmed URL when it is a Discord webhook URL (no query string), else nil.
+    function Webhook.CleanUrl(text)
+        local url = tostring(text or ""):match("^%s*(.-)%s*$")
+        if #url > 200 then
+            return nil
+        end
+        local host = url:match("^https://([%w%.]+)/api/webhooks/%d+/[%w_%-]+$")
+            or url:match("^https://([%w%.]+)/api/v%d+/webhooks/%d+/[%w_%-]+$")
+        if host and ALLOWED_HOSTS[host:lower()] then
+            return url
+        end
+        return nil
+    end
+
+    -- Pure: the URL with its token hidden, for showing it on screen.
+    function Webhook.Mask(url)
+        return (url:gsub("/[%w_%-]+$", "/********"))
+    end
+
+    -- Pure: replaces {name} with fields[name]; an unknown name stays as typed.
+    function Webhook.Render(template, fields)
+        return (tostring(template):gsub("{(%w+)}", function(key)
+            local value = fields[key:lower()]
+            if value == nil then
+                return nil
+            end
+            return tostring(value)
+        end))
+    end
+
+    function Webhook.Fields(item, shiny)
+        return {
+            user = LocalPlayer.Name,
+            display = LocalPlayer.DisplayName,
+            userid = LocalPlayer.UserId,
+            fighter = tostring(item.Name or "?"),
+            rarity = tostring(item.Rarity or "Secret"),
+            shiny = shiny and "Shiny" or "",
+            type = shiny and "Secret Shiny" or "Secret",
+            world = tostring(LocalPlayer:GetAttribute("CurrentWorld") or "?"),
+        }
+    end
+
+    local function requestFunction()
+        return (syn and syn.request) or request or http_request or (http and http.request)
+    end
+
+    -- Headshot image URL of the local player. Roblox's thumbnail API first; if it does not answer in time, its redirecting
+    -- headshot endpoint (not verified here: Discord has to follow the redirect itself).
+    function Webhook.AvatarUrl()
+        if Webhook.Avatar then
+            return Webhook.Avatar
+        end
+        local id = LocalPlayer.UserId
+        local body = httpGet(("https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=%d&size=150x150&format=Png&isCircular=false"):format(id))
+        if body then
+            local ok, decoded = pcall(HttpService.JSONDecode, HttpService, body)
+            local entry = ok and type(decoded) == "table" and type(decoded.data) == "table" and decoded.data[1] or nil
+            if type(entry) == "table" and entry.state == "Completed" and type(entry.imageUrl) == "string" and entry.imageUrl:match("^https://") then
+                Webhook.Avatar = entry.imageUrl
+                return entry.imageUrl
+            end
+        end
+        return ("https://www.roblox.com/headshot-thumbnail/image?userId=%d&width=150&height=150&format=png"):format(id)
+    end
+
+    function Webhook.Payload(item, shiny)
+        local info = Webhook.Fields(item, shiny)
+        local template = shiny and Config.Webhook.ShinyMessage or Config.Webhook.SecretMessage
+        local avatar = Webhook.AvatarUrl()
+        return {
+            username = "Kawaii Hub",
+            allowed_mentions = { parse = {} }, -- the editable message can never ping anyone
+            embeds = { {
+                title = info.type,
+                description = Webhook.Render(template, info):sub(1, 1500),
+                color = shiny and 0xFFE700 or 0xFF7DAA, -- shiny gold is the game's own colour for a shiny Secret frame
+                author = { name = (info.display .. " (@" .. info.user .. ")"):sub(1, 250), icon_url = avatar },
+                thumbnail = { url = avatar },
+                fields = {
+                    { name = "Fighter", value = info.fighter:sub(1, 200), inline = true },
+                    { name = "Type", value = info.type, inline = true },
+                    { name = "World", value = info.world:sub(1, 100), inline = true },
+                },
+                footer = { text = "Kawaii Hub" },
+                timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+            } },
+        }
+    end
+
+    -- Returns true plus the HTTP status, or false plus a reason. Runs on a worker thread.
+    function Webhook.Post(url, payload)
+        local send = requestFunction()
+        if type(send) ~= "function" then
+            return false, "this executor has no request function"
+        end
+        local okEncode, body = pcall(HttpService.JSONEncode, HttpService, payload)
+        if not okEncode then
+            return false, "could not encode the message"
+        end
+        local retries = math.max(math.floor(tonumber(Config.Webhook.MaxRetries) or 0), 0)
+        for attempt = 0, retries do
+            local ok, response = pcall(send, { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = body })
+            if not ok or type(response) ~= "table" then
+                return false, "request failed: " .. tostring(response)
+            end
+            local code = tonumber(response.StatusCode)
+            if code and code >= 200 and code < 300 then
+                return true, code
+            end
+            if code == 429 and attempt < retries then
+                local wait = 1
+                if type(response.Headers) == "table" then
+                    for key, value in pairs(response.Headers) do
+                        if tostring(key):lower() == "retry-after" and tonumber(value) then
+                            wait = tonumber(value)
+                        end
+                    end
+                end
+                task.wait(math.clamp(wait, 0.5, 10))
+            elseif code == 404 then
+                return false, "HTTP 404: the webhook was deleted or the URL is wrong"
+            elseif code == 429 then
+                return false, "HTTP 429: Discord is rate limiting this webhook"
+            else
+                return false, ("Discord answered HTTP %s"):format(tostring(code or "?"))
+            end
+        end
+        return false, "rate limited"
+    end
+
+    -- Jobs are posted one at a time, MinGap seconds apart, so a x10 hatch with several Secrets cannot flood the channel.
+    function Webhook.Enqueue(item, shiny, isTest)
+        table.insert(Webhook.Queue, { item = item, shiny = shiny, test = isTest })
+        if #Webhook.Queue > 20 then
+            table.remove(Webhook.Queue, 1)
+        end
+        if Webhook.Busy then
+            return
+        end
+        Webhook.Busy = true
+        task.spawn(function()
+            while #Webhook.Queue > 0 and not Runner.Stopped do
+                local job = table.remove(Webhook.Queue, 1)
+                local ok, err = pcall(function()
+                    local url = Webhook.CleanUrl(Config.Webhook.Url)
+                    if not url then
+                        setStatus("Webhook", "no valid webhook URL, the message was not sent")
+                        return
+                    end
+                    setStatus("Webhook", "sending...")
+                    local sent, info = Webhook.Post(url, Webhook.Payload(job.item, job.shiny))
+                    if sent then
+                        Webhook.Sent += 1
+                        setStatus("Webhook", ("%s sent at %s (HTTP %s), %d sent in total"):format(
+                            job.test and "test" or tostring(job.item.Name), os.date("%H:%M:%S"), tostring(info), Webhook.Sent))
+                    else
+                        Webhook.Failed += 1
+                        setStatus("Webhook", "failed: " .. tostring(info))
+                    end
+                end)
+                if not ok then
+                    Webhook.Failed += 1
+                    setStatus("Webhook", "error: " .. tostring(err))
+                end
+                task.wait(math.max(tonumber(Config.Webhook.MinGap) or 1, 0.2))
+            end
+            Webhook.Busy = false
+        end)
+    end
+
+    -- Called for every successful StarOpen answer. Never yields, never throws.
+    function Webhook.OnStarOpen(data)
+        local cfg = Config.Webhook
+        if not cfg.Enabled or type(data) ~= "table" then
+            return
+        end
+        pcall(function()
+            for index = 1, math.min(#data, 100) do
+                local item = data[index]
+                if type(item) == "table" and item.Rarity == "Secret" then
+                    local shiny = item.Shiny == true
+                    local wanted = shiny and cfg.NotifyShiny or (not shiny and cfg.NotifySecret)
+                    local uid = item.UID
+                    if wanted and (uid == nil or not Webhook.Seen[uid]) then
+                        if uid ~= nil then
+                            if Webhook.SeenCount >= 500 then
+                                Webhook.Seen, Webhook.SeenCount = {}, 0
+                            end
+                            Webhook.Seen[uid] = true
+                            Webhook.SeenCount += 1
+                        end
+                        Webhook.Enqueue(item, shiny, false)
+                    end
+                end
+            end
+        end)
+    end
+
+    -- The test button sends the real message with a made-up fighter, even while the master switch is off.
+    function Webhook.Test(shiny)
+        if not Webhook.CleanUrl(Config.Webhook.Url) then
+            setStatus("Webhook", "paste a Discord webhook URL first (https://discord.com/api/webhooks/<id>/<token>)")
+            return
+        end
+        Webhook.Enqueue({ Name = "Test Fighter", Rarity = "Secret", Shiny = shiny }, shiny, true)
+    end
+
+    function Webhook.Export()
+        local cfg = Config.Webhook
+        return { enabled = cfg.Enabled, url = cfg.Url, notifySecret = cfg.NotifySecret, notifyShiny = cfg.NotifyShiny,
+            secretMessage = cfg.SecretMessage, shinyMessage = cfg.ShinyMessage }
+    end
+
+    function Webhook.Restore(saved)
+        if type(saved) ~= "table" then
+            return
+        end
+        local cfg = Config.Webhook
+        if type(saved.enabled) == "boolean" then cfg.Enabled = saved.enabled end
+        if type(saved.notifySecret) == "boolean" then cfg.NotifySecret = saved.notifySecret end
+        if type(saved.notifyShiny) == "boolean" then cfg.NotifyShiny = saved.notifyShiny end
+        if type(saved.url) == "string" then cfg.Url = Webhook.CleanUrl(saved.url) or "" end
+        if type(saved.secretMessage) == "string" and #saved.secretMessage <= Webhook.MaxMessage then cfg.SecretMessage = saved.secretMessage end
+        if type(saved.shinyMessage) == "string" and #saved.shinyMessage <= Webhook.MaxMessage then cfg.ShinyMessage = saved.shinyMessage end
+    end
 end
 
 -- Runs on a worker thread: no Instance access here. Returns { asset = "..." } or { file = "ABSHub/..." }, or nil + reason.
@@ -3874,7 +4136,7 @@ local function buildPanel()
     local tabGroups = {
         { "Automation", { "Farm", "Star", "Click", "Trial" } },
         { "Fighters", { "Equip", "Fuse" } },
-        { "Game", { "Tweaks" } },
+        { "Game", { "Tweaks", "Webhook" } },
         { "Hub", { "Appearance", "Profiles" } },
     }
     local tabNames = {}
@@ -4317,6 +4579,84 @@ local function buildPanel()
     onTabShown.Fuse = refreshFighters
 
     ------------------------------------------------------------------
+    -- Webhook tab: Secret and Secret Shiny alerts to Discord
+    ------------------------------------------------------------------
+    do
+        local web = Runner.Webhook
+        local tab = tabFrames.Webhook
+        local order = sequence()
+        createHeader(tab, order(), "Discord Webhook", "Posts to a Discord channel when you hatch a Secret or a Secret Shiny, with your name and avatar")
+        createToggleRow(tab, order(), "Send alerts", "Master switch for the webhook",
+            function() return Config.Webhook.Enabled end,
+            function(value) Config.Webhook.Enabled = value end)
+        createToggleRow(tab, order(), "Alert on Secret", "A Secret fighter that is not Shiny",
+            function() return Config.Webhook.NotifySecret end,
+            function(value) Config.Webhook.NotifySecret = value end)
+        createToggleRow(tab, order(), "Alert on Secret Shiny", "A Shiny Secret fighter",
+            function() return Config.Webhook.NotifyShiny end,
+            function(value) Config.Webhook.NotifyShiny = value end)
+
+        createSection(tab, order(), "Webhook URL")
+        local urlRow = createRow(tab, order(), 92)
+        createLabel(urlRow, "Discord webhook URL (the token stays hidden while you are not typing)", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 12, "text", true)
+        local urlBox = createInput(urlRow, "https://discord.com/api/webhooks/<id>/<token>", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 26))
+        local function paintUrl(editing)
+            local url = Config.Webhook.Url
+            urlBox.Text = (editing or url == "") and url or web.Mask(url)
+        end
+        paintUrl(false)
+        urlBox.Focused:Connect(function()
+            paintUrl(true)
+        end)
+        urlBox.FocusLost:Connect(function()
+            local typed = urlBox.Text
+            if typed:match("^%s*$") then
+                Config.Webhook.Url = ""
+                setStatus("Webhook", "webhook URL cleared")
+            else
+                local clean = web.CleanUrl(typed)
+                if clean then
+                    Config.Webhook.Url = clean
+                    setStatus("Webhook", "URL saved")
+                else
+                    setStatus("Webhook", "that is not a Discord webhook URL (https://discord.com/api/webhooks/<id>/<token>), the old one was kept")
+                end
+            end
+            saveSettings()
+            paintUrl(false)
+        end)
+        createButton(urlRow, "Test Secret", UDim2.new(0, 12, 0, 60), UDim2.fromOffset(120, 24), function()
+            web.Test(false)
+        end, true)
+        createButton(urlRow, "Test Secret Shiny", UDim2.new(0, 140, 0, 60), UDim2.fromOffset(150, 24), function()
+            web.Test(true)
+        end)
+
+        createSection(tab, order(), "Messages")
+        local function messageRow(title, key)
+            local row = createRow(tab, order(), 96)
+            createLabel(row, title, UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
+            local box = createInput(row, "message", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 26))
+            box.Text = Config.Webhook[key]
+            createLabel(row, "Placeholders: {display} {user} {userid} {fighter} {type} {rarity} {shiny} {world}", UDim2.new(0, 12, 0, 58), UDim2.new(1, -24, 0, 32), 10, "dim")
+            box.FocusLost:Connect(function()
+                local text = box.Text:sub(1, web.MaxMessage)
+                Config.Webhook[key] = text
+                box.Text = text
+                saveSettings()
+            end)
+        end
+        messageRow("Message for a Secret", "SecretMessage")
+        messageRow("Message for a Secret Shiny", "ShinyMessage")
+
+        createSection(tab, order(), "Status")
+        local webStatus = createLabel(tab, Status.Webhook, UDim2.new(), UDim2.new(1, -6, 0, 44), 11, "accent")
+        webStatus.TextYAlignment = Enum.TextYAlignment.Top
+        webStatus.LayoutOrder = order()
+        statusLabels.Webhook = webStatus
+    end
+
+    ------------------------------------------------------------------
     -- Settings tab: themes, images from links, window
     ------------------------------------------------------------------
     local orders = { Appearance = sequence(), Tweaks = sequence(), Profiles = sequence() }
@@ -4336,11 +4676,25 @@ local function buildPanel()
     }, chipFrame)
     local CHIP_LABELS = { Snow = "Snow (white)", Onyx = "Onyx (black)", Crimson = "Crimson (red)" }
     local chipStrokes = {}
+    -- Chips are lifted towards the accent so they read as colours instead of near-black squares. Light themes keep their own base,
+    -- Onyx stays a lifted black (it is the black theme).
+    local function luminance(color)
+        return 0.299 * color.R + 0.587 * color.G + 0.114 * color.B
+    end
+    local function chipColor(preset)
+        if luminance(preset.window) > 0.5 then
+            return preset.window
+        end
+        if preset.name == "Onyx" then
+            return preset.button
+        end
+        return preset.button:Lerp(preset.accent, 0.3)
+    end
     for index, preset in ipairs(Presets) do
         local chip = create("TextButton", {
             Text = CHIP_LABELS[preset.name] or preset.name,
-            BackgroundColor3 = preset.window,
-            TextColor3 = preset.text,
+            BackgroundColor3 = chipColor(preset),
+            TextColor3 = luminance(chipColor(preset)) > 0.55 and Color3.fromRGB(20, 20, 26) or preset.text,
             Font = Enum.Font.GothamBold,
             TextSize = 12,
             AutoButtonColor = true,
