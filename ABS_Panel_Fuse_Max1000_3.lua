@@ -1,4 +1,4 @@
--- ABS_Panel.lua  (v11.6: new colours (Snow, Onyx, Crimson, Sunset, Graphite), a glass look (see-through panels, light edge, soft sheen), roundness, window size and a custom accent colour, all saved; v11.5: Settings are saved per Roblox account (UserId), with named profiles, an Auto-save switch, Revert, Reset defaults, settings codes and copy-from-account; v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
+-- ABS_Panel.lua  (v11.8: tabs, Quick switches and sections are ordered by relevance; black and white accent colours, one-tap accent swatches, theme chips show their own base colour; v11.7: the hub is reorganised into grouped tabs (Automation, Fighters, Game, Hub) and Settings is split into Appearance, Tweaks and Profiles; v11.6: new colours (Snow, Onyx, Crimson, Sunset, Graphite), a glass look (see-through panels, light edge, soft sheen), roundness, window size and a custom accent colour, all saved; v11.5: Settings are saved per Roblox account (UserId), with named profiles, an Auto-save switch, Revert, Reset defaults, settings codes and copy-from-account; v11.4: Performance mode with three graphics presets (Medium, Low, Potato) and an adjustable Walk Speed, both in Settings; v11.3: Auto Click, damage-per-click requests (Action "DPC") with a delay of 1 to 50 ms and the HUD button pressing like a real click; v11.2: Anti AFK; the Quick switches are saved when you toggle them and switched back on when you execute; v11.1: Auto Trial joins the Trial Chamber when it opens, remembers world and spot, leaves at a room limit and puts you back so Farm and Star resume; v11: premium hub UI, theme presets, background/banner images from links; v10.4: Auto Star no longer switches itself off when yen runs out; v10.3: Auto Equip Best added; v10.2: Auto Trial added (kills trial mobs, presses TrialButton, walks into the exit portal); v10.1: Fuse materials per call up to 100, default 100; v10: v9 + GUI writes moved off worker threads; this was the real cause of the "Plugin capability" error and the stalled farm)
 -- Anime Brawlers Simulator, PlaceId 117337409758030
 -- Built from Place_117337409758030.rbxlx (client scripts + ReplicatedStorage only).
 -- Layout: left sidebar tabs (Farm / Star / Fuse / Settings), main options, right Quick panel
@@ -2595,7 +2595,7 @@ local Settings = { theme = "Sakura", visibility = 0.55, bgUrl = "", bgFile = "",
 }
 local STYLE_NUMBERS = {
     glass = { 0, 0.7 }, rounding = { 0.5, 1.6 }, uiScale = { 0.8, 1.25 },
-    accentHue = { 0, 1 }, accentSat = { 0, 1 }, accentVal = { 0.3, 1 },
+    accentHue = { 0, 1 }, accentSat = { 0, 1 }, accentVal = { 0, 1 },
 }
 local STYLE_FLAGS = { "glassEdge", "accentOn" }
 -- The Quick switches that are remembered between runs (same names as the Features table).
@@ -3154,7 +3154,8 @@ local function loadTheme()
     if Settings.accentOn then
         local accent = Color3.fromHSV(Settings.accentHue, Settings.accentSat, Settings.accentVal)
         Theme.accent = accent
-        Theme.accent2 = Color3.fromHSV(Settings.accentHue, Settings.accentSat * 0.45, 1)
+        -- the second colour is a lighter step of the first, so a black accent gives a dark grey, not white
+        Theme.accent2 = Color3.fromHSV(Settings.accentHue, Settings.accentSat * 0.45, math.min(1, Settings.accentVal + 0.35))
         local brightness = 0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B
         Theme.onAccent = brightness > 0.6 and Color3.fromRGB(16, 16, 20) or Color3.new(1, 1, 1)
     end
@@ -3727,7 +3728,7 @@ local function buildPanel()
     end
     Panel.Gui = gui
 
-    local WIDTH, HEIGHT, TOP_H, PAD = 780, 480, 40, 8
+    local WIDTH, HEIGHT, TOP_H, PAD = 780, 556, 40, 8
     local SIDEBAR_W, QUICK_W = 144, 192
     local BODY_TOP, BODY_H = TOP_H + PAD, HEIGHT - TOP_H - PAD * 2
     local CONTENT_X = PAD + SIDEBAR_W + PAD
@@ -3869,7 +3870,19 @@ local function buildPanel()
     bannerSub.TextXAlignment = Enum.TextXAlignment.Center
     UiRefs.bannerTexts = { bannerTitle, bannerSub }
 
-    local tabNames = { "Farm", "Click", "Trial", "Equip", "Star", "Fuse", "Settings" }
+    -- Tabs sit under small group headings. The list scrolls on its own if the window is scaled down.
+    local tabGroups = {
+        { "Automation", { "Farm", "Star", "Click", "Trial" } },
+        { "Fighters", { "Equip", "Fuse" } },
+        { "Game", { "Tweaks" } },
+        { "Hub", { "Appearance", "Profiles" } },
+    }
+    local tabNames = {}
+    for _, group in ipairs(tabGroups) do
+        for _, tabName in ipairs(group[2]) do
+            tabNames[#tabNames + 1] = tabName
+        end
+    end
     local tabButtons, tabFrames, onTabShown = {}, {}, {}
     local currentTab = "Farm"
     local function paintTabs()
@@ -3893,37 +3906,56 @@ local function buildPanel()
         end
     end
 
-    for index, name in ipairs(tabNames) do
-        local button = create("TextButton", {
-            Text = name,
-            Position = UDim2.new(0, 8, 0, 82 + (index - 1) * 34),
-            Size = UDim2.new(1, -16, 0, 30),
-            Font = Enum.Font.GothamMedium,
-            TextSize = 13,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            AutoButtonColor = false,
-            BorderSizePixel = 0,
-        }, sidebar)
-        corner(button, 8)
-        create("UIPadding", { PaddingLeft = UDim.new(0, 12) }, button)
-        button.Activated:Connect(function()
-            showTab(name)
-        end)
-        tabButtons[name] = button
+    local tabList = create("ScrollingFrame", {
+        Position = UDim2.new(0, 0, 0, 78),
+        Size = UDim2.new(1, 0, 1, -78 - 96),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 3,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, sidebar)
+    bind(tabList, "ScrollBarImageColor3", "accent")
+    create("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
+    create("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, tabList)
 
-        local frame = create("ScrollingFrame", {
-            Position = UDim2.new(0, CONTENT_X, 0, BODY_TOP),
-            Size = UDim2.new(0, CONTENT_W, 0, BODY_H),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ScrollBarThickness = 4,
-            CanvasSize = UDim2.new(),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            Visible = false,
-        }, window)
-        bind(frame, "ScrollBarImageColor3", "accent")
-        create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
-        tabFrames[name] = frame
+    local listOrder = sequence()
+    for _, group in ipairs(tabGroups) do
+        local heading = createLabel(tabList, string.upper(group[1]), UDim2.new(), UDim2.new(1, 0, 0, 16), 10, "dim", true)
+        heading.LayoutOrder = listOrder()
+        create("UIPadding", { PaddingLeft = UDim.new(0, 4) }, heading)
+        for _, name in ipairs(group[2]) do
+            local button = create("TextButton", {
+                Text = name,
+                Size = UDim2.new(1, 0, 0, 26),
+                LayoutOrder = listOrder(),
+                Font = Enum.Font.GothamMedium,
+                TextSize = 13,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                AutoButtonColor = false,
+                BorderSizePixel = 0,
+            }, tabList)
+            corner(button, 8)
+            create("UIPadding", { PaddingLeft = UDim.new(0, 12) }, button)
+            button.Activated:Connect(function()
+                showTab(name)
+            end)
+            tabButtons[name] = button
+
+            local frame = create("ScrollingFrame", {
+                Position = UDim2.new(0, CONTENT_X, 0, BODY_TOP),
+                Size = UDim2.new(0, CONTENT_W, 0, BODY_H),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                ScrollBarThickness = 4,
+                CanvasSize = UDim2.new(),
+                AutomaticCanvasSize = Enum.AutomaticSize.Y,
+                Visible = false,
+            }, window)
+            bind(frame, "ScrollBarImageColor3", "accent")
+            create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, frame)
+            tabFrames[name] = frame
+        end
     end
 
     local hotkeyHint = createLabel(sidebar, "RightShift shows / hides the hub", UDim2.new(0, 10, 1, -96), UDim2.new(1, -20, 0, 30), 10, "dim")
@@ -3971,7 +4003,7 @@ local function buildPanel()
     createLabel(quick, "QUICK SWITCHES", UDim2.new(0, 12, 0, 8), UDim2.new(1, -24, 0, 18), 11, "accent", true)
 
     local quickSwitches = {}
-    local quickNames = { "Farm", "Click", "Trial", "Equip", "Fuse", "Hatch" }
+    local quickNames = { "Farm", "Hatch", "Click", "Trial", "Equip", "Fuse" }
     local quickTitles = { Farm = "Auto Farm", Click = "Auto Click", Trial = "Auto Trial", Equip = "Auto Equip Best", Fuse = "Auto Fuse", Hatch = "Auto Star" }
     for index, name in ipairs(quickNames) do
         local item = create("Frame", {
@@ -4287,25 +4319,28 @@ local function buildPanel()
     ------------------------------------------------------------------
     -- Settings tab: themes, images from links, window
     ------------------------------------------------------------------
-    local settingsTab = tabFrames.Settings
-    local settingsOrder = sequence()
-    createHeader(settingsTab, settingsOrder(), "Settings", "Make the hub yours :3")
+    local orders = { Appearance = sequence(), Tweaks = sequence(), Profiles = sequence() }
 
-    createSection(settingsTab, settingsOrder(), "Theme")
+    ------------------------------------------------------------------
+    -- Appearance: colours, glass and images
+    ------------------------------------------------------------------
+    createHeader(tabFrames.Appearance, orders.Appearance(), "Appearance", "Colours, glass look and background images")
+    createSection(tabFrames.Appearance, orders.Appearance(), "Theme")
     local chipRows = math.ceil(#Presets / 3)
-    local chipFrame = create("Frame", { Size = UDim2.new(1, -6, 0, chipRows * 36 + (chipRows - 1) * 8), BackgroundTransparency = 1, LayoutOrder = settingsOrder() }, settingsTab)
+    local chipFrame = create("Frame", { Size = UDim2.new(1, -6, 0, chipRows * 36 + (chipRows - 1) * 8), BackgroundTransparency = 1, LayoutOrder = orders.Appearance() }, tabFrames.Appearance)
     create("UIGridLayout", {
         CellSize = UDim2.new(0, 130, 0, 36),
         CellPadding = UDim2.new(0, 6, 0, 8),
         SortOrder = Enum.SortOrder.LayoutOrder,
         FillDirectionMaxCells = 3,
     }, chipFrame)
+    local CHIP_LABELS = { Snow = "Snow (white)", Onyx = "Onyx (black)", Crimson = "Crimson (red)" }
     local chipStrokes = {}
     for index, preset in ipairs(Presets) do
         local chip = create("TextButton", {
-            Text = preset.name,
-            BackgroundColor3 = Color3.new(1, 1, 1),
-            TextColor3 = preset.onAccent,
+            Text = CHIP_LABELS[preset.name] or preset.name,
+            BackgroundColor3 = preset.window,
+            TextColor3 = preset.text,
             Font = Enum.Font.GothamBold,
             TextSize = 12,
             AutoButtonColor = true,
@@ -4313,15 +4348,14 @@ local function buildPanel()
             LayoutOrder = index,
         }, chipFrame)
         corner(chip, 10)
-        create("UIGradient", { Color = ColorSequence.new(preset.accent, preset.accent2), Rotation = 30 }, chip)
-        -- a dot in the theme's own base colour, so Snow shows as white and Onyx as black
-        local swatch = create("Frame", {
-            Position = UDim2.new(0, 8, 0.5, -7), Size = UDim2.fromOffset(14, 14),
-            BackgroundColor3 = preset.window, BorderSizePixel = 0,
+        -- the accent shows as a thin bar, so Onyx reads as black and Snow as white
+        local accentBar = create("Frame", {
+            Position = UDim2.new(0, 10, 1, -8), Size = UDim2.new(1, -20, 0, 3),
+            BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
         }, chip)
-        create("UICorner", { CornerRadius = UDim.new(0, 7) }, swatch)
-        create("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.35, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, swatch)
-        local chipStroke = create("UIStroke", { Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 1 }, chip)
+        create("UICorner", { CornerRadius = UDim.new(0, 2) }, accentBar)
+        create("UIGradient", { Color = ColorSequence.new(preset.accent, preset.accent2) }, accentBar)
+        local chipStroke = create("UIStroke", { Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 0.8 }, chip)
         bind(chipStroke, "Color", "text")
         chipStrokes[preset.name] = chipStroke
         chip.Activated:Connect(function()
@@ -4330,15 +4364,15 @@ local function buildPanel()
     end
     local function paintChips()
         for name, stroke in pairs(chipStrokes) do
-            stroke.Transparency = (name == Settings.theme) and 0 or 1
+            stroke.Transparency = (name == Settings.theme) and 0 or 0.8
         end
     end
     Restylers[#Restylers + 1] = paintChips
     paintChips()
 
-    createSection(settingsTab, settingsOrder(), "Glass and style")
+    createSection(tabFrames.Appearance, orders.Appearance(), "Glass and style")
     local function styleSlider(title, min, max, step, key, scale, format)
-        createSliderRow(settingsTab, settingsOrder(), title, min, max, step,
+        createSliderRow(tabFrames.Appearance, orders.Appearance(), title, min, max, step,
             function() return math.floor(Settings[key] * scale + 0.5) end,
             function(value)
                 Settings[key] = value / scale
@@ -4350,7 +4384,7 @@ local function buildPanel()
     end
     local function percent(value) return ("%d%%"):format(value) end
     styleSlider("Glass (see-through panels)", 0, 70, 5, "glass", 100, percent)
-    createToggleRow(settingsTab, settingsOrder(), "Glass edge and sheen", "A thin light edge and a soft shine from the top, like a glass pane. Off: plain accent border",
+    createToggleRow(tabFrames.Appearance, orders.Appearance(), "Glass edge and sheen", "A thin light edge and a soft shine from the top, like a glass pane. Off: plain accent border",
         function() return Settings.glassEdge end,
         function(value)
             Settings.glassEdge = value
@@ -4358,20 +4392,52 @@ local function buildPanel()
         end)
     styleSlider("Roundness", 50, 160, 10, "rounding", 100, percent)
     styleSlider("Window size", 80, 125, 5, "uiScale", 100, percent)
-    createToggleRow(settingsTab, settingsOrder(), "Custom accent colour", "Replaces the theme's accent with the colour picked below",
+    createToggleRow(tabFrames.Appearance, orders.Appearance(), "Custom accent colour", "Replaces the theme's accent with the colour picked below",
         function() return Settings.accentOn end,
         function(value)
             Settings.accentOn = value
             loadTheme()
             applyTheme()
         end)
+    do
+        local swatchRow = createRow(tabFrames.Appearance, orders.Appearance(), 68)
+        createLabel(swatchRow, "Accent colours", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
+        -- name, hue, saturation, brightness. Black first, then white, then the rest of the rainbow.
+        local swatches = {
+            { "Black", 0, 0, 0 }, { "White", 0, 0, 1 }, { "Red", 0, 0.85, 1 }, { "Orange", 0.07, 0.8, 1 },
+            { "Yellow", 0.15, 0.75, 1 }, { "Green", 0.38, 0.7, 0.9 }, { "Cyan", 0.5, 0.7, 1 },
+            { "Blue", 0.6, 0.75, 1 }, { "Purple", 0.75, 0.6, 1 }, { "Pink", 0.93, 0.55, 1 },
+        }
+        for index, swatch in ipairs(swatches) do
+            local dot = create("TextButton", {
+                Text = "",
+                Position = UDim2.new(0, 12 + (index - 1) * 37, 0, 32),
+                Size = UDim2.fromOffset(28, 28),
+                BackgroundColor3 = Color3.fromHSV(swatch[2], swatch[3], swatch[4]),
+                BorderSizePixel = 0,
+                AutoButtonColor = true,
+            }, swatchRow)
+            create("UICorner", { CornerRadius = UDim.new(0, 14) }, dot)
+            create("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.55, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, dot)
+            dot.Activated:Connect(function()
+                Settings.accentOn = true
+                Settings.accentHue, Settings.accentSat, Settings.accentVal = swatch[2], swatch[3], swatch[4]
+                loadTheme()
+                applyTheme()
+                for _, refresh in ipairs(Profiles.Refreshers) do
+                    pcall(refresh)
+                end
+                saveSettings()
+            end)
+        end
+    end
     styleSlider("Accent hue", 0, 360, 5, "accentHue", 360, function(value) return ("%d deg"):format(value) end)
     styleSlider("Accent saturation", 0, 100, 5, "accentSat", 100, percent)
-    styleSlider("Accent brightness", 30, 100, 5, "accentVal", 100, percent)
+    styleSlider("Accent brightness", 0, 100, 5, "accentVal", 100, percent)
 
-    createSection(settingsTab, settingsOrder(), "Images from a link")
+    createSection(tabFrames.Appearance, orders.Appearance(), "Images from a link")
     local function createImageCard(order, title, slot)
-        local imageCard = createRow(settingsTab, order, 98)
+        local imageCard = createRow(tabFrames.Appearance, order, 98)
         createLabel(imageCard, title, UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
         local input = createInput(imageCard, "https://... .png / .jpg   or   rbxassetid://123", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 28))
         input.Text = Settings[slot .. "Url"]
@@ -4386,9 +4452,9 @@ local function buildPanel()
             clearImage(slot)
         end)
     end
-    createImageCard(settingsOrder(), "Background image", "bg")
-    createImageCard(settingsOrder(), "Banner image (top of the sidebar)", "banner")
-    createSliderRow(settingsTab, settingsOrder(), "Background visibility", 10, 90, 5,
+    createImageCard(orders.Appearance(), "Background image", "bg")
+    createImageCard(orders.Appearance(), "Banner image (top of the sidebar)", "banner")
+    createSliderRow(tabFrames.Appearance, orders.Appearance(), "Background visibility", 10, 90, 5,
         function() return math.floor(Settings.visibility * 100 + 0.5) end,
         function(value)
             Settings.visibility = value / 100
@@ -4396,16 +4462,68 @@ local function buildPanel()
             applyImages()
         end,
         function(value) return ("%d%%"):format(value) end)
-    local imageHint = createLabel(settingsTab, "Direct link to a png or jpg (not a web page), or an asset id. Links are downloaded once and cached in the ABSHub folder of the executor.", UDim2.new(), UDim2.new(1, -6, 0, 40), 10, "dim")
-    imageHint.LayoutOrder = settingsOrder()
+    local imageHint = createLabel(tabFrames.Appearance, "Direct link to a png or jpg (not a web page), or an asset id. Links are downloaded once and cached in the ABSHub folder of the executor.", UDim2.new(), UDim2.new(1, -6, 0, 40), 10, "dim")
+    imageHint.LayoutOrder = orders.Appearance()
     imageHint.TextYAlignment = Enum.TextYAlignment.Top
-    local imageStatus = createLabel(settingsTab, Status.Images, UDim2.new(), UDim2.new(1, -6, 0, 28), 11, "accent")
-    imageStatus.LayoutOrder = settingsOrder()
+    local imageStatus = createLabel(tabFrames.Appearance, Status.Images, UDim2.new(), UDim2.new(1, -6, 0, 28), 11, "accent")
+    imageStatus.LayoutOrder = orders.Appearance()
     statusLabels.Images = imageStatus
 
-    createSection(settingsTab, settingsOrder(), "Saving and profiles")
+
+    ------------------------------------------------------------------
+    -- Tweaks: safety, movement and graphics
+    ------------------------------------------------------------------
+    createHeader(tabFrames.Tweaks, orders.Tweaks(), "Game tweaks", "Safety, graphics and movement")
+    createSection(tabFrames.Tweaks, orders.Tweaks(), "Safety")
+    createToggleRow(tabFrames.Tweaks, orders.Tweaks(), "Anti AFK", "Stops the idle kick: a VirtualUser pulse when Roblox reports you idle, plus one every 4 minutes",
+        function() return Settings.antiAfk end,
+        function(value) Settings.antiAfk = value end)
+
+    createSection(tabFrames.Tweaks, orders.Tweaks(), "Performance mode")
     do
-        local saveInfo = createRow(settingsTab, settingsOrder(), 84)
+        local perfRow = createRow(tabFrames.Tweaks, orders.Tweaks(), 104)
+        createLabel(perfRow, "Graphics preset", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
+        local perfButtons = {}
+        local function paintPerf()
+            for name, button in pairs(perfButtons) do
+                local active = name == Config.Performance.Mode
+                button.BackgroundColor3 = active and Theme.accent or Theme.button
+                button.TextColor3 = active and Theme.onAccent or Theme.text
+            end
+        end
+        for index, name in ipairs(Perf.Order) do
+            perfButtons[name] = createButton(perfRow, name, UDim2.new(0, 12 + (index - 1) * 97, 0, 28), UDim2.fromOffset(91, 28), function()
+                Perf.setMode(name)
+                paintPerf()
+                saveSettings()
+            end)
+        end
+        Restylers[#Restylers + 1] = paintPerf
+        paintPerf()
+        local perfStatus = createLabel(perfRow, Status.Perf, UDim2.new(0, 12, 0, 62), UDim2.new(1, -24, 0, 36), 11, "accent")
+        perfStatus.TextYAlignment = Enum.TextYAlignment.Top
+        statusLabels.Perf = perfStatus
+    end
+    local perfHint = createLabel(tabFrames.Tweaks, "Medium: shadows and heavy post effects off, half the continuous particles, calm water, quality 5. Low: no particles, lights, haze or reflections, simple meshes, quality 1. Potato: Low plus flat plastic everywhere, no decals or textures, no terrain grass. Off puts every changed value back.", UDim2.new(), UDim2.new(1, -6, 0, 54), 10, "dim")
+    perfHint.LayoutOrder = orders.Tweaks()
+    perfHint.TextYAlignment = Enum.TextYAlignment.Top
+
+    createSection(tabFrames.Tweaks, orders.Tweaks(), "Movement")
+    createToggleRow(tabFrames.Tweaks, orders.Tweaks(), "Custom walk speed", "Holds your Humanoid WalkSpeed at the value below, even if the game resets it; Off gives the old speed back",
+        function() return Config.Move.Enabled end,
+        function(value) Config.Move.Enabled = value end)
+    createSliderRow(tabFrames.Tweaks, orders.Tweaks(), "Walk speed", 16, 300, 1,
+        function() return math.clamp(tonumber(Config.Move.WalkSpeed) or 16, 16, 300) end,
+        function(value) Config.Move.WalkSpeed = value end,
+        function(value) return ("%d studs/s (default 16)"):format(value) end)
+
+    ------------------------------------------------------------------
+    -- Profiles: saving, startup and closing
+    ------------------------------------------------------------------
+    createHeader(tabFrames.Profiles, orders.Profiles(), "Profiles", "Saving, named profiles and what happens when you execute")
+    createSection(tabFrames.Profiles, orders.Profiles(), "Saving and profiles")
+    do
+        local saveInfo = createRow(tabFrames.Profiles, orders.Profiles(), 84)
         createLabel(saveInfo, ("Saving for @%s  (UserId %s)"):format(LocalPlayer.Name, Profiles.id()), UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
         local pathLabel = createLabel(saveInfo, ("%s  |  loaded from: %s"):format(Profiles.path(), Profiles.Source), UDim2.new(0, 12, 0, 24), UDim2.new(1, -24, 0, 26), 10, "dim")
         pathLabel.TextYAlignment = Enum.TextYAlignment.Top
@@ -4413,18 +4531,18 @@ local function buildPanel()
         saveStatus.TextYAlignment = Enum.TextYAlignment.Top
         statusLabels.Save = saveStatus
 
-        createToggleRow(settingsTab, settingsOrder(), "Auto-save changes", "On: every change is written to this account's file. Off: nothing is written until you press Save now",
+        createToggleRow(tabFrames.Profiles, orders.Profiles(), "Auto-save changes", "On: every change is written to this account's file. Off: nothing is written until you press Save now",
             function() return Settings.autoSave end,
             function(value)
                 Settings.autoSave = value
                 Profiles.write()
             end)
-        createToggleRow(settingsTab, settingsOrder(), "Profiles also switch features", "Loading a profile turns the Quick switches on or off the way that profile saved them",
+        createToggleRow(tabFrames.Profiles, orders.Profiles(), "Profiles also switch features", "Loading a profile turns the Quick switches on or off the way that profile saved them",
             function() return Settings.profileSwitches end,
             function(value) Settings.profileSwitches = value end)
 
         local resetAt = 0
-        local actions = createRow(settingsTab, settingsOrder(), 44)
+        local actions = createRow(tabFrames.Profiles, orders.Profiles(), 44)
         createButton(actions, "Save now", UDim2.new(0, 12, 0, 8), UDim2.fromOffset(120, 28), function()
             Profiles.write()
         end, true)
@@ -4441,7 +4559,7 @@ local function buildPanel()
             Profiles.load(Profiles.Defaults, "the script defaults")
         end)
 
-        local profileRow = createRow(settingsTab, settingsOrder(), 90)
+        local profileRow = createRow(tabFrames.Profiles, orders.Profiles(), 90)
         createLabel(profileRow, "Named profiles (this account)", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
         local nameBox = createInput(profileRow, "profile name, up to 40 characters", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 26))
         local profileList
@@ -4486,14 +4604,14 @@ local function buildPanel()
             Profiles.delete(name)
             refreshProfiles()
         end)
-        profileList = createList(settingsTab, settingsOrder(), 120, function(key)
+        profileList = createList(tabFrames.Profiles, orders.Profiles(), 120, function(key)
             nameBox.Text = key
         end)
         profileList.noSave = true
         refreshProfiles()
         Profiles.Refreshers[#Profiles.Refreshers + 1] = refreshProfiles
 
-        local codeRow = createRow(settingsTab, settingsOrder(), 124)
+        local codeRow = createRow(tabFrames.Profiles, orders.Profiles(), 124)
         createLabel(codeRow, "Share settings between accounts", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
         local codeBox = createInput(codeRow, "settings code: press Make code, or paste one here", UDim2.new(0, 12, 0, 28), UDim2.new(1, -24, 0, 26))
         createButton(codeRow, "Make code", UDim2.new(0, 12, 0, 60), UDim2.fromOffset(110, 24), function()
@@ -4537,58 +4655,16 @@ local function buildPanel()
             end
         end
     end
-    local saveHint = createLabel(settingsTab, "Each Roblox account keeps its own file in the ABSHub/accounts folder, so two accounts on one PC never overwrite each other. A profile stores the theme, images, Anti AFK, the Quick switch memory and every panel option; loading one applies it at once. With Auto-save off, nothing is written until Save now, Save as, or Auto-save is switched back on. Revert session returns to what was loaded when the script started.", UDim2.new(), UDim2.new(1, -6, 0, 68), 10, "dim")
-    saveHint.LayoutOrder = settingsOrder()
+    local saveHint = createLabel(tabFrames.Profiles, "Each Roblox account keeps its own file in the ABSHub/accounts folder, so two accounts on one PC never overwrite each other. A profile stores the theme, images, Anti AFK, the Quick switch memory and every panel option; loading one applies it at once. With Auto-save off, nothing is written until Save now, Save as, or Auto-save is switched back on. Revert session returns to what was loaded when the script started.", UDim2.new(), UDim2.new(1, -6, 0, 68), 10, "dim")
+    saveHint.LayoutOrder = orders.Profiles()
     saveHint.TextYAlignment = Enum.TextYAlignment.Top
 
-    createSection(settingsTab, settingsOrder(), "Startup and safety")
-    createToggleRow(settingsTab, settingsOrder(), "Anti AFK", "Stops the idle kick: a VirtualUser pulse when Roblox reports you idle, plus one every 4 minutes",
-        function() return Settings.antiAfk end,
-        function(value) Settings.antiAfk = value end)
-    createToggleRow(settingsTab, settingsOrder(), "Restore Quick switches", "When you execute the script, switch back on the Quick switches that were on last time",
+    createSection(tabFrames.Profiles, orders.Profiles(), "Session")
+    createToggleRow(tabFrames.Profiles, orders.Profiles(), "Restore Quick switches", "When you execute the script, switch back on the Quick switches that were on last time",
         function() return Settings.restoreSwitches end,
         function(value) Settings.restoreSwitches = value end)
 
-    createSection(settingsTab, settingsOrder(), "Performance mode")
-    do
-        local perfRow = createRow(settingsTab, settingsOrder(), 104)
-        createLabel(perfRow, "Graphics preset", UDim2.new(0, 12, 0, 5), UDim2.new(1, -24, 0, 18), 13, "text", true)
-        local perfButtons = {}
-        local function paintPerf()
-            for name, button in pairs(perfButtons) do
-                local active = name == Config.Performance.Mode
-                button.BackgroundColor3 = active and Theme.accent or Theme.button
-                button.TextColor3 = active and Theme.onAccent or Theme.text
-            end
-        end
-        for index, name in ipairs(Perf.Order) do
-            perfButtons[name] = createButton(perfRow, name, UDim2.new(0, 12 + (index - 1) * 97, 0, 28), UDim2.fromOffset(91, 28), function()
-                Perf.setMode(name)
-                paintPerf()
-                saveSettings()
-            end)
-        end
-        Restylers[#Restylers + 1] = paintPerf
-        paintPerf()
-        local perfStatus = createLabel(perfRow, Status.Perf, UDim2.new(0, 12, 0, 62), UDim2.new(1, -24, 0, 36), 11, "accent")
-        perfStatus.TextYAlignment = Enum.TextYAlignment.Top
-        statusLabels.Perf = perfStatus
-    end
-    local perfHint = createLabel(settingsTab, "Medium: shadows and heavy post effects off, half the continuous particles, calm water, quality 5. Low: no particles, lights, haze or reflections, simple meshes, quality 1. Potato: Low plus flat plastic everywhere, no decals or textures, no terrain grass. Off puts every changed value back.", UDim2.new(), UDim2.new(1, -6, 0, 54), 10, "dim")
-    perfHint.LayoutOrder = settingsOrder()
-    perfHint.TextYAlignment = Enum.TextYAlignment.Top
-
-    createSection(settingsTab, settingsOrder(), "Movement")
-    createToggleRow(settingsTab, settingsOrder(), "Custom walk speed", "Holds your Humanoid WalkSpeed at the value below, even if the game resets it; Off gives the old speed back",
-        function() return Config.Move.Enabled end,
-        function(value) Config.Move.Enabled = value end)
-    createSliderRow(settingsTab, settingsOrder(), "Walk speed", 16, 300, 1,
-        function() return math.clamp(tonumber(Config.Move.WalkSpeed) or 16, 16, 300) end,
-        function(value) Config.Move.WalkSpeed = value end,
-        function(value) return ("%d studs/s (default 16)"):format(value) end)
-
-    createSection(settingsTab, settingsOrder(), "Window")
-    local stopRow = createRow(settingsTab, settingsOrder(), 46)
+    local stopRow = createRow(tabFrames.Profiles, orders.Profiles(), 46)
     createLabel(stopRow, "Stop everything and close", UDim2.new(0, 12, 0, 0), UDim2.new(0.6, 0, 1, 0), 13, "text", true)
     createButton(stopRow, "Close", UDim2.new(1, -80, 0.5, -12), UDim2.fromOffset(70, 24), function()
         if env.ABS_Instance then
@@ -4667,7 +4743,7 @@ local function restoreQuickSwitches()
     if not Settings.restoreSwitches then
         return
     end
-    for _, name in ipairs({ "Farm", "Click", "Trial", "Equip", "Fuse", "Hatch" }) do
+    for _, name in ipairs({ "Farm", "Hatch", "Click", "Trial", "Equip", "Fuse" }) do
         if Settings.switches[name] == true and Features[name] and not Runner.Running[name] then
             note("restoring Quick switch: " .. name)
             startFeature(name)
